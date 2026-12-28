@@ -2,7 +2,8 @@
  * «Русское» — раздел с российскими фильмами и сериалами для Lampa.
  * Только каталог (данные TMDB), видео плагин не содержит.
  * Работает с обычной Lampa, источник данных — TMDB.
- * Версия 17: быстрая загрузка, календарь сериалов, цифровые премьеры, рекомендации и фильтры.
+ * Версия 18: главный экран с рекомендацией, горизонтальные ленты, постеры,
+ * календарь сериалов, цифровые премьеры, рекомендации и фильтры.
  */
 (function () {
     'use strict';
@@ -11,7 +12,7 @@
     window.rus_menu_plugin = true;
 
     var COMPONENT = 'rus_menu';
-    var VERSION = '17';
+    var VERSION = '18';
     // Российское ищем по языку оригинала: у многих российских фильмов и сериалов
     // в TMDB не заполнена страна, а язык заполнен почти всегда.
     var RU = 'with_original_language=ru';
@@ -57,6 +58,9 @@
         ['continue', 'Недавно смотрели'],
         ['episodes', 'Календарь моих сериалов'],
         ['recommend', 'Рекомендовано для меня'],
+        ['popularmovies', 'Популярные российские фильмы'],
+        ['populartv', 'Популярные российские сериалы'],
+        ['newmovies', 'Новые российские фильмы'],
         ['digital', 'Цифровые премьеры в России'],
         ['tools', 'Подбор фильма'],
         ['soon', 'Скоро выйдет'],
@@ -535,6 +539,62 @@
         };
     }
 
+    // Ленты загружаются независимо, с небольшим кэшем каталога.
+    var FEED_CACHE_KEY = 'rus_menu_feed_v18';
+    var feedCache = {};
+    try {
+        feedCache = Lampa.Storage.get(FEED_CACHE_KEY, {}) || {};
+        if (typeof feedCache === 'string') feedCache = JSON.parse(feedCache);
+        if (!feedCache || typeof feedCache !== 'object' || Array.isArray(feedCache)) feedCache = {};
+    } catch (e) { feedCache = {}; }
+
+    function feedUrl(key) {
+        var date = fmt(new Date());
+        var movie = 'discover/movie?' + RU + '&include_adult=false&primary_release_date.lte=' + date;
+        if (key === 'populartv') return 'discover/tv?' + RU + '&include_adult=false&first_air_date.lte=' + date + '&sort_by=popularity.desc';
+        if (key === 'newmovies') return movie + '&primary_release_date.gte=' + daysAgo(120) + '&vote_count.gte=3&sort_by=primary_release_date.desc';
+        return movie + '&vote_count.gte=10&sort_by=popularity.desc';
+    }
+
+    function validFeedCard(c) {
+        // Discover уже фильтрует язык; некоторые сборки Lampa не сохраняют это поле.
+        return c && c.id && !c.adult && (!c.original_language || c.original_language === 'ru') && (c.title || c.name);
+    }
+
+    function cachedFeed(key) {
+        var record = feedCache[key];
+        return record && Array.isArray(record.items) && Date.now() - record.time < 12 * 36e5 ? record.items : [];
+    }
+
+    function loadFeed(key, done) {
+        var cached = cachedFeed(key);
+        if (cached.length) return done(cached);
+        listOf({url:feedUrl(key)}, function (json) {
+            var cards = ((json && json.results) || []).filter(validFeedCard).slice(0,12);
+            feedCache[key] = {time:Date.now(), items:cards};
+            try { Lampa.Storage.set(FEED_CACHE_KEY, feedCache); } catch (e) {}
+            done(cards);
+        }, function () { done([]); });
+    }
+
+    function cardMeta(card) {
+        var date = String(card.release_date || card.first_air_date || '');
+        var year = /^\d{4}/.test(date) ? date.slice(0,4) : '';
+        var rating = Number(card.vote_average);
+        return {year:year, rating:rating > 0 && rating <= 10 && (card.vote_count === undefined || Number(card.vote_count) > 0) ? rating.toFixed(1) : '', type:isTvCard(card) ? 'Сериал' : 'Фильм'};
+    }
+
+    function heroCard(personal) {
+        var candidates = (personal.recommend || []).concat(personal.popularmovies || [], personal.populartv || [], personal.newmovies || []);
+        var known = {};
+        (personal.history || []).forEach(function (c) { known[cardKey(c)] = true; });
+        for (var i = 0; i < candidates.length; i++) {
+            var c = candidates[i];
+            if (validFeedCard(c) && !known[cardKey(c)] && c.backdrop_path) return c;
+        }
+        return null;
+    }
+
     // ---------- как отсортирована подборка ----------
 
     function sortLabel(url) {
@@ -639,6 +699,11 @@
 
         section('episodes', personal.episodes.map(function (e) { return cardTile(e.card, e.sub, 'clock'); }));
         section('recommend', personal.recommend.map(function (c) { return cardTile(c, 'На основе ваших интересов', 'star'); }));
+        ['popularmovies','populartv','newmovies'].forEach(function (key) {
+            var cards = (personal[key] || []).map(function (c) { return cardTile(c); });
+            cards.push({ title:'Весь каталог', sub:'Открыть подборку', icon:'list', noSort:true, noCover:true, url:feedUrl(key), c1:'#243344', c2:'#365d70' });
+            section(key, cards);
+        });
         var digital = 'discover/movie?' + RU + '&include_adult=false&region=RU&with_release_type=4';
         section('digital', [
             { title: 'Вышли в цифре', sub: 'Последние 30 дней', icon: 'play', noSort:true, url: digital + '&release_date.gte=' + daysAgo(30) + '&release_date.lte=' + t + '&sort_by=popularity.desc', c1:'#14365c', c2:'#286ca0' },
@@ -774,35 +839,68 @@
         $('#rus-menu-style').remove();
 
         var w = SIZES[opt('rus_menu_size', 'm')] || SIZES.m;
-        var h = Math.round(w * 0.57 * 10) / 10;
+        var h = Math.round(w * 0.60 * 10) / 10;
+        var pw = Math.round(w * 0.71 * 10) / 10;
 
         var css =
-            '.rus-menu{padding:1.5em 1.5em 4em}' +
-            '.rus-menu__title{font-size:1.6em;font-weight:600;margin:1.4em 0 .5em;opacity:.9}' +
+            '.rus-menu{padding:1.3em 1.5em 4em;color:#fff;max-width:100%;box-sizing:border-box}' +
+            '.rus-menu__section{min-width:0;margin-bottom:1.1em}' +
+            '.rus-menu__section:empty{display:none}' +
+            '.rus-menu__title{font-size:1.55em;font-weight:700;margin:1.2em 0 .35em;letter-spacing:-.02em;color:#f5f5f5}' +
             '.rus-menu__section:first-child .rus-menu__title{margin-top:.3em}' +
-            '.rus-menu__grid{display:flex;flex-wrap:wrap;margin:0 -.6em}' +
-            '.rus-tile{position:relative;overflow:hidden;width:' + w + 'em;height:' + h + 'em;margin:.6em;border-radius:1em;' +
-            'padding:1em 1.1em;box-sizing:border-box;display:flex;flex-direction:column;justify-content:flex-end;' +
-            'color:#fff;border:.22em solid transparent;background-size:cover;background-position:center}' +
+            '.rus-menu__grid{display:flex;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;max-width:100%;padding:.4em .15em .7em;scrollbar-width:none;-ms-overflow-style:none;box-sizing:border-box;overscroll-behavior-x:contain}' +
+            '.rus-menu__grid::-webkit-scrollbar{display:none}' +
+            '.rus-tile{position:relative;overflow:hidden;width:' + w + 'em;min-width:' + w + 'em;height:' + h + 'em;margin:0 .7em 0 0;border-radius:.72em;' +
+            'padding:.8em .9em;box-sizing:border-box;display:flex;flex:none;flex-direction:column;justify-content:flex-end;' +
+            'color:#fff;border:.2em solid transparent;background-size:cover;background-position:center}' +
+            '.rus-tile:last-child{margin-right:0}' +
             '.rus-tile--light{color:#1b1b1b}' +
             '.rus-tile--poster{color:#fff}' +
-            '.rus-tile__bar{position:absolute;left:0;right:0;bottom:0;height:.35em}' +
-            '.rus-tile__icon{position:absolute;top:.8em;right:.9em;width:2.6em;height:2.6em;opacity:.9}' +
+            '.rus-tile__bar{position:absolute;left:0;right:0;bottom:0;height:.22em;opacity:.8}' +
+            '.rus-tile__icon{position:absolute;top:.65em;right:.65em;width:2.3em;height:2.3em;opacity:.85}' +
             '.rus-tile__icon svg{width:100%;height:100%}' +
             '.rus-tile__badge{display:inline-block;font-size:1.2em;font-weight:800;border:.15em solid currentColor;' +
             'border-radius:.4em;padding:.05em .3em}' +
-            '.rus-tile__name{position:relative;padding-right:1.6em;font-size:1.65em;font-weight:800;line-height:1.1;letter-spacing:-.01em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}' +
+            '.rus-tile__name{position:relative;font-size:1.42em;font-weight:750;line-height:1.12;letter-spacing:-.01em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}' +
             '.rus-tile--poster .rus-tile__name,.rus-tile--poster .rus-tile__sub{text-shadow:0 .08em .25em rgba(0,0,0,.7)}' +
-            '.rus-tile__sub{position:relative;font-size:1.05em;font-weight:500;opacity:.9;margin-top:.35em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}' +
-            '.rus-tile.focus{border-color:#fff}' +
+            '.rus-tile__sub{position:relative;font-size:.95em;font-weight:500;opacity:.9;margin-top:.28em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}' +
+            '.rus-tile.focus{border-color:#f6cb86;box-shadow:0 0 0 .10em #f6cb86}' +
+            '.rus-tile--content{width:'+pw+'em;min-width:'+pw+'em;height:'+Math.round(pw*1.5+4.8)+'em;padding:0;background:#171e28;justify-content:flex-start;border-radius:.66em}' +
+            '.rus-tile__art{display:none;position:relative;flex:0 0 auto;background-repeat:no-repeat;background-size:cover;background-position:center;background-color:#273341}' +
+            '.rus-tile--content .rus-tile__art{display:block;width:100%;height:'+Math.round(pw*1.5*10)/10+'em}' +
+            '.rus-tile__info{position:relative;min-width:0}' +
+            '.rus-tile--content .rus-tile__info{padding:.52em .58em;flex:1;min-height:0;overflow:hidden}' +
+            '.rus-tile--content .rus-tile__name{font-size:1.03em;line-height:1.12;min-height:2.18em;color:#f8f8f8}' +
+            '.rus-tile--content .rus-tile__sub{font-size:.77em;color:#c1cad4;line-height:1.15}' +
+            '.rus-tile--content .rus-tile__icon,.rus-tile--content .rus-tile__bar{display:none}' +
+            '.rus-tile__rating{position:absolute;top:.45em;left:.45em;background:#173c31;color:#c8f6df;border-radius:.34em;padding:.22em .4em;font-size:.92em;font-weight:700}' +
+            '.rus-tile__rating:empty{display:none}' +
+            '.rus-tile__year{font-size:.72em;color:#aab8c5;margin-top:.22em}' +
+            '.rus-tile__year:empty{display:none}' +
+            '.rus-menu__hero-row{padding:.3em .15em .6em}' +
+            '.rus-hero{position:relative;width:100%;min-width:100%;height:19em;border:.2em solid transparent;border-radius:1em;overflow:hidden;box-sizing:border-box;background:#192934;display:flex;align-items:flex-end;flex:none}' +
+            '.rus-hero.focus{border-color:#f6cb86;box-shadow:0 0 0 .10em #f6cb86}' +
+            '.rus-hero__art{position:absolute;inset:0;top:0;left:0;right:0;bottom:0;background-size:cover;background-position:center;background-repeat:no-repeat}' +
+            '.rus-hero__shade{position:absolute;top:0;left:0;right:0;bottom:0;background:linear-gradient(90deg,rgba(13,20,29,.97),rgba(13,20,29,.84) 38%,rgba(13,20,29,.1) 90%),linear-gradient(0deg,#111a23,transparent 58%)}' +
+            '.rus-hero__content{position:relative;padding:1.7em 2em 1.8em;max-width:70%;box-sizing:border-box}' +
+            '.rus-hero__eyebrow{font-size:.92em;font-weight:700;color:#e7c491;margin-bottom:.6em;letter-spacing:.03em}' +
+            '.rus-hero__title{font-size:2.75em;font-weight:800;line-height:1.04;letter-spacing:-.035em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}' +
+            '.rus-hero__meta{font-size:1.06em;margin:.55em 0;color:#e4c384;font-weight:600}' +
+            '.rus-hero__overview{font-size:1.05em;line-height:1.4;color:#c9d2dc;max-width:34em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}' +
+            '.rus-hero__cta{display:inline-flex;align-items:center;margin-top:1.15em;border-radius:.44em;background:#f1d4a0;color:#20242a;padding:.7em 1.1em;font-size:1.12em;font-weight:700}' +
+            '.rus-menu__calendar .rus-tile--content{width:'+w+'em;min-width:'+w+'em;height:'+Math.round(h+5)+'em}' +
+            '.rus-menu__calendar .rus-tile__art{height:'+h+'em}' +
+            '.rus-menu__calendar .rus-tile__name{min-height:initial;font-size:1.15em}' +
+            '.rus-menu__calendar .rus-tile__sub{font-size:.9em;color:#f1d4a0}' +
             '.rus-menu__trouble{margin:.3em 0 1em;padding:1em 1.2em;border-radius:1em;background:rgba(255,80,80,.15)}' +
             '.rus-menu__trouble-text{font-size:1.2em;line-height:1.35;margin-bottom:.8em}' +
             '.rus-menu__retry{display:inline-block;padding:.5em 1.4em;border-radius:.6em;background:rgba(255,255,255,.15);font-size:1.1em}' +
             '.rus-menu__retry.focus{background:#fff;color:#000}' +
-            // телефоны и узкие окна: по две плитки в ряд
+            // На телефоне ленты листаются горизонтальным жестом.
             '@media (max-width:720px){.rus-menu{padding:1em .8em 3em}' +
-            '.rus-tile{width:calc(50% - 1.2em);height:' + Math.max(6.5, h * 0.75) + 'em;padding:.7em .8em}' +
-            '.rus-tile__name{font-size:1.35em}.rus-tile__sub{font-size:.95em}.rus-tile__icon{width:2em;height:2em}}';
+            '.rus-tile:not(.rus-tile--content){width:11em;min-width:11em;height:7em;padding:.6em .7em}' +
+            '.rus-tile__name{font-size:1.15em}.rus-tile__icon{width:1.8em;height:1.8em}' +
+            '.rus-hero{height:17em}.rus-hero__content{max-width:95%;padding:1.05em}.rus-hero__title{font-size:1.9em}.rus-hero__overview{font-size:.93em}.rus-hero__cta{margin-top:.65em;padding:.5em .8em}}';
 
         $('<style id="rus-menu-style">' + css + '</style>').appendTo('head');
     }
@@ -811,11 +909,12 @@
     // Берём фон самого популярного фильма подборки. Грузим по очереди, по 3 запроса,
     // уже после того как страница показана, — чтобы не тормозить открытие.
 
-    function imageUrl(path) {
+    function imageUrl(path, size) {
+        size = size || 'w500';
         try {
-            if (Lampa.Api && Lampa.Api.img) return Lampa.Api.img(path, 'w500');
+            if (Lampa.Api && Lampa.Api.img) return Lampa.Api.img(path, size);
         } catch (e) {}
-        return 'https://image.tmdb.org/t/p/w500' + path;
+        return 'https://image.tmdb.org/t/p/' + size + path;
     }
 
     var posterCache = {};
@@ -882,7 +981,8 @@
         var last;
         var trouble = false;
         var destroyed = false;
-        var personal = {history:[], episodes:[], soon:[], recommend:[]};
+        var personal = {history:[], episodes:[], soon:[], recommend:[], popularmovies:[], populartv:[], newmovies:[]};
+        var hero = null, featured = null;
 
         // Картинку ставим, только когда плитка попала на экран, — бережём слабые телевизоры
         var observer = null;
@@ -939,21 +1039,70 @@
             return tile.title + (sub ? ' — ' + sub.toLowerCase() : '');
         }
 
-        function removeTile(el, grid) {
-            if (last === el[0]) last = null;
-            el.remove();
+        function openCard(card) {
+            Lampa.Activity.push({url:'', component:'full', id:card.id, method:isTvCard(card)?'tv':'movie', card:card, source:'tmdb'});
+        }
 
-            // если в блоке не осталось плиток — убираем и заголовок
-            if (!grid.find('.rus-tile').length) {
-                grid.prev('.rus-menu__title').remove();
-                grid.remove();
+        function focusTile(el) {
+            last = el[0];
+            var row = last && last.parentNode;
+            if (row && row.classList && row.classList.contains('rus-menu__grid')) {
+                row.rusLast = last;
+                var left = last.getBoundingClientRect().left - row.getBoundingClientRect().left;
+                var right = last.getBoundingClientRect().right - row.getBoundingClientRect().right;
+                if (left < 0) row.scrollLeft += left - 6;
+                else if (right > 0) row.scrollLeft += right + 6;
             }
+            scroll.update(el, false);
+        }
 
-            try {
-                if (Lampa.Controller.enabled && Lampa.Controller.enabled().name === 'content' && Lampa.Activity.active() === object) {
-                    Lampa.Controller.collectionSet(scroll.render());
-                }
-            } catch (e) {}
+        function focusElement(el) {
+            if (!el) return false;
+            Lampa.Controller.collectionFocus(el, scroll.render());
+            return true;
+        }
+
+        function horizontal(dir) {
+            if (!last || !last.parentNode || !last.parentNode.classList || !last.parentNode.classList.contains('rus-menu__grid')) return false;
+            var next = dir < 0 ? last.previousElementSibling : last.nextElementSibling;
+            return focusElement(next);
+        }
+
+        function vertical(dir) {
+            if (!last || !last.parentNode) return false;
+            var rows = body.find('.rus-menu__grid');
+            var index = -1;
+            for (var i = 0; i < rows.length; i++) if (rows[i] === last.parentNode) { index = i; break; }
+            if (index < 0) return false;
+            var row = rows[index + dir];
+            if (!row) return false;
+            return focusElement(row.rusLast && row.contains(row.rusLast) ? row.rusLast : row.firstElementChild);
+        }
+
+        function updateHero() {
+            if (!hero || destroyed) return;
+            var c = heroCard(personal);
+            featured = c;
+            var m = c ? cardMeta(c) : null;
+            hero.find('.rus-hero__eyebrow').text(c ? 'Выбор на сегодня' : 'Русское кино и сериалы');
+            hero.find('.rus-hero__title').text(c ? (c.title || c.name) : 'Что посмотреть сегодня?');
+            hero.find('.rus-hero__meta').text(c ? [m.rating ? 'TMDB '+m.rating : '',m.year,m.type].filter(function(x){return x;}).join('  ·  ') : '');
+            hero.find('.rus-hero__overview').text(c && c.overview ? c.overview : (c ? '' : 'Подберите фильм по жанру, году и рейтингу.'));
+            hero.find('.rus-hero__cta').text(c ? 'Открыть карточку' : 'Подобрать фильм');
+            hero.find('.rus-hero__art').css('background-image', c && c.backdrop_path && opt('rus_menu_posters',true) ? 'url("' + imageUrl(c.backdrop_path,'w780') + '")' : 'none');
+        }
+
+        function buildHero() {
+            if (!opt('rus_menu_hero',true)) return;
+            var group = $('<div class="rus-menu__section"></div>');
+            var row = $('<div class="rus-menu__grid rus-menu__hero-row"></div>');
+            hero = $('<div class="rus-hero selector"><div class="rus-hero__art"></div><div class="rus-hero__shade"></div><div class="rus-hero__content"><div class="rus-hero__eyebrow"></div><div class="rus-hero__title"></div><div class="rus-hero__meta"></div><div class="rus-hero__overview"></div><div class="rus-hero__cta"></div></div></div>');
+            hero.on('hover:focus',function(){ focusTile(hero); });
+            hero.on('hover:enter',function(){ if (featured) openCard(featured); else openFilters(); });
+            row.append(hero);
+            group.append(row);
+            body.append(group);
+            updateHero();
         }
 
         function build(list, target) {
@@ -963,6 +1112,7 @@
             list.forEach(function (section) {
                 var group = $('<div class="rus-menu__section"></div>');
                 if (section.key) group.attr('data-rus-section', section.key);
+                if (section.key === 'episodes' || section.key === 'soon') group.addClass('rus-menu__calendar');
                 target.append(group);
                 if (!section.tiles.length) return;
                 group.append($('<div class="rus-menu__title"></div>').text(section.title));
@@ -971,12 +1121,14 @@
 
                 section.tiles.forEach(function (tile) {
                     var el = $('<div class="rus-tile selector">' +
+                        '<div class="rus-tile__art"><div class="rus-tile__rating"></div></div>' +
                         '<div class="rus-tile__icon"></div>' +
-                        '<div class="rus-tile__name"></div>' +
-                        '<div class="rus-tile__sub"></div>' +
+                        '<div class="rus-tile__info"><div class="rus-tile__name"></div>' +
+                        '<div class="rus-tile__sub"></div><div class="rus-tile__year"></div></div>' +
                         '<div class="rus-tile__bar"></div></div>');
 
                     var gradient = 'linear-gradient(135deg,' + tile.c1 + ',' + tile.c2 + ')';
+                    el.attr('data-rus-key', tile.card ? cardKey(tile.card)+'|'+(tile.sub || '') : (tile.service ? 'service:'+tile.service : tile.url || tile.title));
 
                     if (tile.light) el.addClass('rus-tile--light');
 
@@ -986,19 +1138,24 @@
                     el.find('.rus-tile__bar').css('background', gradient);
                     el.css('background', gradient);
 
-                    // Плитка конкретного фильма: фон — его кадр или постер
-                    if (tile.card && withPosters) {
-                        var pic = tile.card.backdrop_path || tile.card.poster_path;
-                        if (pic) {
+                    if (tile.card) {
+                        var meta = cardMeta(tile.card);
+                        var calendar = section.key === 'episodes' || section.key === 'soon';
+                        var pic = calendar ? tile.card.backdrop_path || tile.card.poster_path : tile.card.poster_path || tile.card.backdrop_path;
+                        el.addClass('rus-tile--content').css('background','#171e28');
+                        el.find('.rus-tile__rating').text(meta.rating);
+                        if (!calendar) el.find('.rus-tile__sub').text([meta.year,meta.type].filter(function(x){return x;}).join(' · '));
+                        el.find('.rus-tile__art').css('background-image',gradient);
+                        if (pic && withPosters) {
                             whenVisible(el, function () {
-                                el.removeClass('rus-tile--light').addClass('rus-tile--poster');
-                                el.css('background', 'linear-gradient(to top,rgba(0,0,0,.85),rgba(0,0,0,.25)),url("' + imageUrl(pic) + '") center/cover');
+                                if (destroyed) return;
+                                el.find('.rus-tile__art').css('background-image','url("' + imageUrl(pic,calendar?'w500':'w342') + '")');
                             });
                         }
                     }
 
                     // Запрос обложки только в зоне видимости; при отключении обложек запросов нет.
-                    if (tile.url && withPosters && !tile.adult) {
+                    if (tile.url && withPosters && !tile.adult && !tile.noCover) {
                         whenVisible(el, function () {
                             posters.add(tile, function (src) {
                                 if (destroyed || !el[0].parentNode) return;
@@ -1010,9 +1167,7 @@
 
 
                     el.on('hover:focus', function () {
-                        last = el[0];
-                        // без центрирования: страница сдвигается только когда плитка уходит за край
-                        scroll.update(el, false);
+                        focusTile(el);
                     });
 
                     el.on('hover:enter', function () {
@@ -1020,15 +1175,7 @@
                         if (tile.random) return openRandom();
 
                         if (tile.card) {
-                            Lampa.Activity.push({
-                                url: '',
-                                component: 'full',
-                                id: tile.card.id,
-                                method: isTvCard(tile.card) ? 'tv' : 'movie',
-                                card: tile.card,
-                                source: 'tmdb'
-                            });
-                            return;
+                            return openCard(tile.card);
                         }
 
                         if (tile.service) {
@@ -1062,18 +1209,31 @@
 
         function refreshSections(keys) {
             if (destroyed) return;
+            var restore = null;
             sections(personal).forEach(function (section) {
                 if (keys.indexOf(section.key) < 0) return;
                 var old = body.find('[data-rus-section="' + section.key + '"]');
-                if (!old.length || (last && old[0].contains(last))) return;
+                if (!old.length) return;
+                var wasFocused = last && old[0].contains(last);
+                var oldKey = wasFocused ? last.getAttribute('data-rus-key') : '';
                 if (observer) old.find('.rus-tile').each(function () { observer.unobserve(this); });
                 var temp = $('<div></div>');
                 build([section], temp);
-                old.replaceWith(temp.children());
+                var replacement = temp.children();
+                if (wasFocused) {
+                    var elements = replacement.find('.rus-tile');
+                    restore = elements[0] || null;
+                    for (var i = 0; i < elements.length; i++) {
+                        if (elements[i].getAttribute('data-rus-key') === oldKey) { restore = elements[i]; break; }
+                    }
+                    last = restore;
+                }
+                old.replaceWith(replacement);
             });
             try {
                 if (Lampa.Activity.active() === object && Lampa.Controller.enabled().name === 'content') {
                     Lampa.Controller.collectionSet(scroll.render());
+                    if (restore) focusElement(restore);
                 }
             } catch (e) {}
         }
@@ -1103,17 +1263,29 @@
             }
 
             personal.history = sectionOn('continue') ? favoriteCards(['history']).slice(0,10) : [];
+            ['popularmovies','populartv','newmovies'].forEach(function (key) {
+                if (sectionOn(key)) personal[key] = cachedFeed(key);
+            });
+            buildHero();
             build(sections(personal));
             finishCreate();
 
             // Кадры и сеть не блокируют открытие. Каждый блок приходит независимо.
+            ['popularmovies','populartv','newmovies'].forEach(function (key) {
+                if (sectionOn(key) || (key === 'popularmovies' && opt('rus_menu_hero',true))) loadFeed(key,function (cards) {
+                    if (destroyed) return;
+                    personal[key] = cards;
+                    updateHero();
+                    refreshSections([key]);
+                });
+            });
             if (!providers) loadProviders(function () { refreshSections(['now','mycinemas','cinemas']); });
             if (!trueStory) loadTrueStory(function () { refreshSections(['genres']); });
             if (sectionOn('soon')) loadSoon(function (list) {
                 personal.soon = list; refreshSections(['soon']);
             });
             if (sectionOn('recommend')) loadRecommendations(function (list) {
-                personal.recommend = list; refreshSections(['recommend']);
+                personal.recommend = list; updateHero(); refreshSections(['recommend']);
             });
             if (sectionOn('episodes')) loadEpisodes(function (list) {
                 personal.episodes = list; refreshSections(['episodes']);
@@ -1145,17 +1317,21 @@
                     Lampa.Controller.collectionFocus(last || false, scroll.render());
                 },
                 left: function () {
+                    if (horizontal(-1)) return;
+                    if (last && last.parentNode && last.parentNode.classList && last.parentNode.classList.contains('rus-menu__grid')) return Lampa.Controller.toggle('menu');
                     if (Navigator.canmove('left')) Navigator.move('left');
                     else Lampa.Controller.toggle('menu');
                 },
                 right: function () {
-                    Navigator.move('right');
+                    if (!horizontal(1) && (!last || !last.parentNode || !last.parentNode.classList || !last.parentNode.classList.contains('rus-menu__grid')) && Navigator.canmove('right')) Navigator.move('right');
                 },
                 up: function () {
+                    if (vertical(-1)) return;
                     if (Navigator.canmove('up')) Navigator.move('up');
                     else Lampa.Controller.toggle('head');
                 },
                 down: function () {
+                    if (vertical(1)) return;
                     if (Navigator.canmove('down')) Navigator.move('down');
                 },
                 back: function () {
@@ -1185,7 +1361,7 @@
     // ---------- сброс настроек и кэша ----------
 
     function settingKeys() {
-        var keys = ['rus_menu_size', 'rus_menu_posters', 'rus_menu_kids', 'rus_menu_adult', 'rus_menu_nonav', CACHE_KEY, POSTER_KEY];
+        var keys = ['rus_menu_size', 'rus_menu_posters', 'rus_menu_hero', 'rus_menu_kids', 'rus_menu_adult', 'rus_menu_nonav', CACHE_KEY, POSTER_KEY, FEED_CACHE_KEY];
         SECTIONS.forEach(function (s) { keys.push('rus_menu_sec_' + s[0]); });
         CINEMAS.forEach(function (c) { keys.push('rus_menu_cin_' + c.id); });
         return keys;
@@ -1202,6 +1378,7 @@
             trueStory = null;
             posterCache = {};
             episodeCache = {};
+            feedCache = {};
 
             Lampa.Noty.show('Настройки «Русского» сброшены. Перезапустите Lampa');
         } catch (e) {
@@ -1235,7 +1412,8 @@
                 field: { name: 'Размер плиток' }
             });
 
-            trigger('rus_menu_posters', 'Обложки на плитках', 'Фон из самого популярного фильма подборки');
+            trigger('rus_menu_posters', 'Обложки на плитках', 'Постеры фильмов, кадры подборок и фон рекомендации');
+            trigger('rus_menu_hero', 'Главная рекомендация', 'Большая карточка фильма в верхней части экрана');
             trigger('rus_menu_kids', 'Пункт «Детское» в меню', 'Каталог мультфильмов и семейного кино; не заменяет родительский контроль. Нужен перезапуск');
             trigger('rus_menu_adult', 'Показывать 18+', 'Плитки «Эротика» и «18+» в жанрах. По умолчанию скрыты', false);
             trigger('rus_menu_nonav', '«Назад» без окна страниц', 'Только в подборках «Русского»; не меняет навигацию других плагинов', false);
