@@ -2,7 +2,7 @@
  * «Русское» — раздел с российскими фильмами и сериалами для Lampa.
  * Только каталог (данные TMDB), видео плагин не содержит.
  * Работает с обычной Lampa, источник данных — TMDB.
- * Версия 19.0. Витрина, подборки, календарь сериалов, личные отметки и PIN.
+ * Версия 19.1. Уточнено оформление рейтингов, премьер, расписания и логотипов.
  * Трейлер открывается на YouTube только после подтверждения.
  */
 (function () {
@@ -12,7 +12,7 @@
     window.rus_menu_plugin = true;
 
     var COMPONENT = 'rus_menu';
-    var VERSION = '19.0';
+    var VERSION = '19.1';
     // Российское ищем по языку оригинала: у многих российских фильмов и сериалов
     // в TMDB не заполнена страна, а язык заполнен почти всегда.
     var RU = 'with_original_language=ru';
@@ -628,7 +628,7 @@
     function loadEpisodes(done) {
         var shows=favoriteCards(['look','book','like','scheduled','wath','history']).filter(function(c){return isTvCard(c)&&allowed(c,true);}).slice(0,upTo);
         var result=[], left=shows.length, seen={}, failures=0;
-        if(!left)return done([],0);
+        if(!left)return done([],0,0);
         shows.forEach(function(card){
             seriesDetails(card,function(info){
                 function add(ep,premiere,future){
@@ -659,7 +659,7 @@
                         var ad=dayDiff(a.date),bd=dayDiff(b.date);
                         return (ad<0?100000-ad:ad)-(bd<0?100000-bd:bd) || a.episode.episode_number-b.episode.episode_number;
                     });
-                    done(result,failures);
+                    done(result,failures,shows.length);
                 }
             });
         });
@@ -687,6 +687,16 @@
     function episodeTile(e){
         var tile=cardTile(e.card,e.sub,'clock');
         tile.ep=e;return tile;
+    }
+
+    // Один срок на изображении, полная дата под названием.
+    function premiereTile(c,date){
+        if(!date||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!isFinite(dayDiff(date)))return cardTile(c,'Дата уточняется','calendar');
+        var label=humanDate(date)+' '+date.slice(0,4);
+        var relative=whenText(date);
+        var item=cardTile(c,label,'calendar');
+        item.countdown=relative.charAt(0).toUpperCase()+relative.slice(1);
+        return item;
     }
 
     // Ближайшие российские премьеры
@@ -1168,7 +1178,12 @@
 
         var modes=program(personal.episodes,personal.calendarMode||'all').filter(function(e){return allowed(e.card,true);});
         var episodeTiles=modes.map(episodeTile);
-        episodeTiles.unshift({title:personal.calendarLabel||'Расписание',sub:personal.calendarLoading?'Загружаем даты…':modes.length?'Сегодня, завтра, неделя':personal.calendarErrors?'Часть дат недоступна':'Нет серий на эти даты',calendarAction:true,icon:'calendar',c1:'#1e3341',c2:'#35647c'});
+        var hint='Сегодня, завтра, неделя';
+        if(personal.calendarLoading)hint='Загружаем даты…';
+        else if(personal.calendarErrors)hint='Часть дат недоступна';
+        else if(personal.calendarCount===0)hint='Добавьте сериал в избранное';
+        else if(!modes.length)hint='Нет серий на эти даты';
+        episodeTiles.unshift({title:personal.calendarLabel||'Расписание',sub:hint,calendarAction:true,icon:'calendar',c1:'#1e3341',c2:'#35647c'});
         if(!modes.length){
             episodeTiles.push({title:'Серии недели',sub:'Все российские сериалы',icon:'series',noSort:true,noCover:true,
                 url:regularUrl('discover/tv?'+RU+'&air_date.gte='+t+'&air_date.lte='+daysAhead(6)+'&sort_by=popularity.desc'),c1:'#243051',c2:'#594a86'});
@@ -1187,7 +1202,7 @@
 
         ['popularmovies','populartv','newmovies','newtv','soontv'].forEach(function (key) {
             var cards = (personal[key] || []).map(function (c) {
-                return key === 'soontv' && c.first_air_date ? cardTile(c, 'Премьера '+humanDate(c.first_air_date)+' · '+whenText(c.first_air_date), 'calendar') : cardTile(c);
+                return key==='soontv'?premiereTile(c,c.first_air_date):cardTile(c);
             });
             cards.push({ title:'Весь каталог', sub:'Открыть подборку', icon:'list', noSort:true, noCover:true, more:cards.length>0, url:feedUrl(key), c1:'#243344', c2:'#365d70' });
             section(key, cards);
@@ -1204,7 +1219,7 @@
         ]);
 
         var soon = personal.soon.map(function (c) {
-            return cardTile(c, 'В кино ' + whenText(c.release_date) + ' · ' + humanDate(c.release_date), 'calendar');
+            return premiereTile(c,c.release_date);
         });
         {
             soon.push({ title: 'Все премьеры', sub: 'Ближайшие 4 месяца', icon: 'calendar', noSort: true, url: 'discover/movie?' + RU + '&region=RU&with_release_type=2|3&release_date.gte=' + daysAhead(1) + '&release_date.lte=' + daysAhead(120) + '&sort_by=primary_release_date.asc', c1: '#1b2a4a', c2: '#3a5a9a' });
@@ -1407,6 +1422,13 @@
             '.rus-menu__calendar .rus-tile__sub{font-size:.9em;color:#f1d4a0}' +
             '.rus-menu__calendar .rus-tile--content.focus .rus-tile__info{min-height:6.4em}' +
             '.rus-menu__calendar .rus-tile--more{width:'+w+'em;min-width:'+w+'em;height:'+(h+6.6)+'em}' +
+            '.rus-menu__calendar .rus-premiere .rus-tile__name{min-height:2.24em}' +
+            '.rus-menu__calendar .rus-premiere .rus-tile__sub{display:flex;align-items:center;margin-top:.58em;white-space:nowrap;line-height:1.28;opacity:1;font-size:.9em;color:#f6d69d}' +
+            '.rus-menu__calendar .rus-premiere .rus-tile__sub i{display:flex;width:1em;height:1em;flex:none;margin-right:.46em}' +
+            '.rus-premiere .rus-tile__sub svg{width:100%;height:100%}' +
+            '.rus-premiere .rus-tile__placeholder-text{display:none}.rus-premiere .rus-tile__placeholder-icon{width:2.6em;height:2.6em;padding:.48em;margin-bottom:1.3em}' +
+            '.rus-premiere .rus-tile__art{z-index:0}.rus-premiere .rus-tile__info{z-index:1}' +
+            '.rus-countdown{position:absolute;z-index:1;left:.7em;bottom:.72em;white-space:nowrap;background:rgba(9,15,24,.88);color:#fff;font-size:.86em;font-weight:650;line-height:1.2;padding:.34em .67em;border-radius:1em}' +
             '.rus-menu__trouble{margin:.3em 0 1em;padding:1em 1.2em;border-radius:1em;background:rgba(255,80,80,.15)}' +
             '.rus-menu__trouble-text{font-size:1.2em;line-height:1.35;margin-bottom:.8em}' +
             '.rus-menu__retry{display:inline-block;padding:.5em 1.4em;border-radius:.6em;background:rgba(255,255,255,.15);font-size:1.1em}' +
@@ -1460,20 +1482,26 @@
             ".rus-mood .rus-tile__sub{font-size:.84em}" +
             ".rus-brand{justify-content:center;align-items:center;text-align:center}" +
             ".rus-brand .rus-tile__name{font-size:1.68em;letter-spacing:-.045em}" +
-            ".rus-brand-logo{display:block;position:absolute;max-width:76%;max-height:53%;width:auto;height:auto;left:50%;top:44%;transform:translate(-50%,-50%);border-radius:.35em;object-fit:contain;opacity:0}" +
+            ".rus-brand-logo{display:block;position:absolute;max-width:76%;max-height:44%;width:auto;height:auto;left:50%;top:39%;transform:translate(-50%,-50%);border-radius:.35em;object-fit:contain;opacity:0}" +
             ".rus-logo-ready .rus-brand-logo{opacity:1}" +
             ".rus-logo-ready .rus-tile__name,.rus-logo-ready .rus-shop-name{display:none}" +
-            ".rus-brand.rus-logo-ready .rus-tile__info{position:absolute;left:0;right:0;bottom:.86em}" +
+            ".rus-brand.rus-logo-ready .rus-tile__info{position:absolute;left:0;right:0;bottom:.62em;display:flex;justify-content:center;align-items:center}" +
+            ".rus-menu .rus-brand .rus-tile__sub{opacity:1;font-weight:600;line-height:1.24;font-size:.86em}" +
+            ".rus-brand.rus-logo-ready:not(.rus-tile--light) .rus-tile__sub{background:rgba(8,11,21,.58);color:#fff;display:inline-block;padding:.28em .7em;border-radius:1em}" +
             ".rus-shop{height:8em;display:flex;align-items:center;justify-content:center;position:relative;border-radius:.8em}" +
             ".rus-shop-name{font-weight:850;font-size:2.1em}" +
             ".rus-shop .rus-brand-logo{top:50%;max-height:68%}" +
-            ".rus-menu .rus-ranked{position:relative;overflow:visible;margin-left:3.45em;margin-right:1em}" +
-            ".rus-menu .rus-ranked.rus-double{margin-left:4.7em;margin-right:.3em}" +
+            ".rus-menu .rus-ranked{position:relative;overflow:visible;margin-left:3.72em;margin-right:.85em}" +
+            ".rus-menu .rus-ranked.rus-double{margin-left:5.12em;margin-right:.3em}" +
             ".rus-ranked .rus-tile__art{overflow:hidden;border-radius:.5em .5em 0 0}" +
-            ".rus-rank{position:absolute;left:-.43em;top:.42em;font-size:8em;letter-spacing:-.09em;font-weight:900;line-height:.96;color:#182234;-webkit-text-stroke:.017em #bec9d8;pointer-events:none;z-index:0}" +
-            ".rus-ranked.rus-double .rus-rank{font-size:6.25em;left:-.77em;top:.74em}" +
-            ".rus-ranked.focus .rus-rank{-webkit-text-stroke-color:#f8ce86;color:#463928}" +
-            ".rus-ranked .rus-tile__art,.rus-ranked .rus-tile__info{z-index:1}" +
+            ".rus-rank{position:absolute;left:-3.86em;top:0;width:3.46em;height:"+Math.round(pw*1.5*10)/10+"em;display:flex;align-items:center;justify-content:center;pointer-events:none;color:#27344a}" +
+            ".rus-rank span{font:800 5.25em/1 Arial,sans-serif;font-variant-numeric:tabular-nums;-webkit-text-stroke:.022em #bcc9da;color:#27344a}" +
+            ".rus-double .rus-rank{left:-5.23em;width:4.82em}.rus-double .rus-rank span{font-size:4.05em;letter-spacing:-.047em}" +
+            ".rus-ranked.focus .rus-rank span{-webkit-text-stroke-color:#f8ce86;color:#553d22}" +
+            "@supports not (-webkit-text-stroke:1px black){.rus-rank span{color:#c3d0e0}.rus-ranked.focus .rus-rank span{color:#f8ce86}}" +
+            ".rus-menu .rus-top-heading{display:flex;align-items:baseline;flex-wrap:wrap}" +
+            ".rus-top-info{font-size:.54em;letter-spacing:0;font-weight:500;color:#b1bfce;margin:.28em 0 0 auto;padding-left:.65em}" +
+            "@media(max-width:740px){.rus-menu .rus-top-info{margin-left:0;flex-basis:100%;padding:0;font-size:.62em}}" +
             ".rus-menu__calendar .rus-tile.rus-schedule{width:11.2em;min-width:11.2em;align-self:stretch;min-height:8.6em;height:auto;justify-content:center;text-align:center}" +
             ".rus-schedule .rus-tile__name{font-size:1.15em}" +
             ".rus-schedule .rus-tile__icon{position:static;align-self:center;margin-bottom:.6em}" +
@@ -1522,6 +1550,10 @@
             ".rus-menu .rus-menu__calendar .rus-tile.rus-schedule{height:auto;min-height:8em}" +
             "}" +
             "@media(prefers-reduced-motion:reduce){.rus-frame .rus-backdrop,.rus-button,.rus-dots i{transition:none!important}}";
+        if(w===SIZES.s)css+='.rus-menu .rus-tile:not(.rus-tile--content):not(.rus-tile--more):not(.rus-mood):not(.rus-brand):not(.rus-locked){min-height:8.2em}'+
+            '.rus-menu .rus-tile:not(.rus-tile--content):not(.rus-brand):not(.rus-mood) .rus-tile__name{font-size:1.15em}'+
+            '.rus-menu .rus-tile:not(.rus-tile--content):not(.rus-brand) .rus-tile__sub{font-size:.84em}'+
+            '.rus-menu .rus-tile:not(.rus-tile--content) .rus-tile__icon{height:1.65em;width:1.65em}';
         $('<style id="rus-menu-style">' + css + '</style>').appendTo('head');
     }
 
@@ -1672,7 +1704,10 @@
             // offsetLeft/offsetWidth и scrollLeft используют одни CSS-единицы,
             // даже если Lampa масштабирует экран CSS transform/zoom.
             if (node.offsetParent !== row || !row.clientWidth) return;
-            var pad = 5, left = node.offsetLeft - (node.rusTile && node.rusTile.rank ? Math.round(node.offsetWidth*(node.rusTile.rank===10 ? .48 : .35)) : 0), right = node.offsetLeft + node.offsetWidth;
+            var pad=5, left=node.offsetLeft, right=left+node.offsetWidth;
+            // Учитываем реальную ширину номера, в том числе у десятой позиции.
+            if(node.rusRank)left=Math.max(0,left+node.rusRank.offsetLeft);
+            if(right-left+2*pad>row.clientWidth)left=node.offsetLeft;
             var current = row.scrollLeft, next = current;
             if (left - pad < current) next = left - pad;
             else if (right + pad > current + row.clientWidth) next = right + pad - row.clientWidth;
@@ -1955,7 +1990,11 @@
         }
         function changeCalendar(){
             var modes=[['all','Все даты'],['today','Сегодня'],['tomorrow','Завтра'],['week','Ближайшие 7 дней'],['season','Премьеры сезонов'],['past','Недавно вышли']];
-            menu('Мои сериалы',modes.map(function(m){return {title:m[1],subtitle:String(program(personal.episodes,m[0]).length)+' в расписании',mode:m[0]};}),function(x){
+            var current=personal.episodes.filter(function(e){return allowed(e.card,true);});
+            menu('Мои сериалы',modes.map(function(m){
+                var count=program(current,m[0]).length;
+                return {title:m[1],subtitle:count?count+' '+plural(count,['серия','серии','серий']):'Нет серий',mode:m[0]};
+            }),function(x){
                 personal.calendarMode=x.mode;personal.calendarLabel=x.title;refreshSections(['episodes']);
             });
         }
@@ -2003,7 +2042,12 @@
                 if (section.key === 'episodes' || section.key === 'soon' || section.key === 'soontv') group.addClass('rus-menu__calendar');
                 target.append(group);
                 if (!section.tiles.length) return;
-                group.append($('<div class="rus-menu__title"></div>').text(section.title));
+                var heading=$('<div class="rus-menu__title"></div>').text(section.title);
+                if(section.tiles[0].rank){
+                    heading.addClass('rus-top-heading');
+                    heading.append($('<span class="rus-top-info"></span>').text('С учётом числа оценок TMDB'));
+                }
+                group.append(heading);
 
                 var grid = $('<div class="rus-menu__grid"></div>');
 
@@ -2039,7 +2083,10 @@
                     }
                     if(tile.rank){
                         el.addClass('rus-ranked');if(tile.rank===10)el.addClass('rus-double');
-                        el.prepend($('<div class="rus-rank"></div>').text(String(tile.rank)));
+                        var rank=$('<div class="rus-rank"><span></span></div>');
+                        rank.find('span').text(String(tile.rank));
+                        el[0].rusRank=rank[0];
+                        el.prepend(rank);
                     }
 
                     if (tile.card) {
@@ -2049,6 +2096,13 @@
                         el.find('.rus-tile__rating').attr('data-tone',scoreClass(meta.rating)).text(meta.rating);
                         if (!calendar) el.find('.rus-tile__sub').text([meta.year,meta.type].filter(function(x){return x;}).join(' · '));
                         attachCardImage(el,tile.card,calendar,withPosters);
+                        if(tile.countdown){
+                            el.addClass('rus-premiere');
+                            var badge=$('<div class="rus-countdown"></div>').text(tile.countdown);
+                            el.find('.rus-tile__art').append(badge);
+                            el.find('.rus-tile__sub').prepend($('<i></i>').html(ICONS.calendar));
+                            el.attr('title',tile.title+' — '+tile.sub+' · '+tile.countdown);
+                        }
                         var pct=tile.ep?tile.ep.progress:progress[cardKey(tile.card)]||0;
                         if(pct>0){
                             var bar=$('<div class="rus-tile__progress"><i></i></div>');
@@ -2246,9 +2300,9 @@
         var calendarSerial=0;
         function reloadCalendar(){
             var revision=++calendarSerial;
-            loadEpisodes(function(list,errors){
+            loadEpisodes(function(list,errors,count){
                 if(destroyed||revision!==calendarSerial)return;
-                personal.calendarErrors=errors;personal.calendarLoading=false;
+                personal.calendarErrors=errors;personal.calendarLoading=false;personal.calendarCount=count;
                 personal.episodes=list;refreshSections(['episodes']);
             });
         }
