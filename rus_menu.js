@@ -2,8 +2,8 @@
  * «Русское» — раздел с российскими фильмами и сериалами для Lampa.
  * Только каталог (данные TMDB), видео плагин не содержит.
  * Работает с обычной Lampa, источник данных — TMDB.
- * Версия 18.2: разделение кино и анимации, новинки сервисов, запасные постеры,
- * календарь сериалов, цифровые премьеры, рекомендации и фильтры.
+ * Версия 19.0. Витрина, подборки, календарь сериалов, личные отметки и PIN.
+ * Трейлер открывается на YouTube только после подтверждения.
  */
 (function () {
     'use strict';
@@ -12,7 +12,7 @@
     window.rus_menu_plugin = true;
 
     var COMPONENT = 'rus_menu';
-    var VERSION = '18.2';
+    var VERSION = '19.0';
     // Российское ищем по языку оригинала: у многих российских фильмов и сериалов
     // в TMDB не заполнена страна, а язык заполнен почти всегда.
     var RU = 'with_original_language=ru';
@@ -54,30 +54,197 @@
         }
     }
 
-    var SECTIONS = [
-        ['continue', 'Недавно смотрели'],
-        ['episodes', 'Календарь моих сериалов'],
-        ['recommend', 'Рекомендовано для меня'],
-        ['popularmovies', 'Популярные российские фильмы'],
-        ['populartv', 'Популярные российские сериалы'],
-        ['newmovies', 'Новые российские фильмы'],
-        ['newtv', 'Новые российские сериалы'],
-        ['soontv', 'Скоро — новые сериалы'],
-        ['digital', 'Цифровые премьеры в России'],
-        ['tools', 'Подбор фильма'],
-        ['soon', 'Скоро выйдет'],
-        ['now', 'Популярное сейчас'],
-        ['mycinemas', 'Мои онлайн-кинотеатры'],
-        ['cinemas', 'Онлайн-кинотеатры'],
-        ['channels', 'Телеканалы'],
-        ['animatedmovies', 'Популярные мультфильмы'],
-        ['animatedtv', 'Популярные мультсериалы'],
-        ['cartoons', 'Мультфильмы и мультсериалы'],
-        ['films', 'Фильмы и сериалы'],
-        ['picks', 'Подборки'],
-        ['years', 'По годам'],
-        ['genres', 'Жанры']
+
+    // Личные данные остаются в хранилище Lampa. В истории нет признака завершения.
+    var ORDER_KEY = 'rus19_order', FLAGS_KEY = 'rus19_flags', ALERT_KEY = 'rus19_notified';
+    var LOGO_KEY = 'rus19_logos', PIN_KEY = 'rus19_pin';
+    var GROUPS = [
+        ['moods','Что посмотреть вечером?'], ['continue','Недавно смотрели'], ['episodes','Мои сериалы'],
+        ['topfilm','ТОП-10 фильмов'], ['toptv','ТОП-10 сериалов'], ['topmonth','ТОП-10 новинок месяца'],
+        ['recommend','Рекомендовано для меня'], ['because','По истории просмотров'],
+        ['digital','Цифровые премьеры в России'], ['newmovies','Новые российские фильмы'], ['newtv','Новые российские сериалы'],
+        ['cinemas','Онлайн-кинотеатры'], ['mycinemas','Мои онлайн-кинотеатры'], ['seasonal','Сезонная подборка'],
+        ['popularmovies','Популярные российские фильмы'], ['populartv','Популярные российские сериалы'],
+        ['soon','Скоро в кино'], ['soontv','Скоро — новые сериалы'], ['now','Популярное сейчас'],
+        ['soviet','Советское кино'], ['tools','Умный подбор'], ['channels','Телеканалы'],
+        ['animatedmovies','Популярные мультфильмы'], ['animatedtv','Популярные мультсериалы'],
+        ['cartoons','Мультфильмы и мультсериалы'], ['films','Фильмы и сериалы'], ['picks','Подборки'],
+        ['years','По годам'], ['genres','Жанры']
     ];
+    var SECTIONS = GROUPS;
+    function lightMode() { return opt('rus_menu_lite',false); }
+    function readObject(key, fallback) {
+        try {
+            var v = Lampa.Storage.get(key, fallback);
+            if (typeof v === 'string') v = JSON.parse(v);
+            return v && typeof v === 'object' && Array.isArray(v) === Array.isArray(fallback) ? v : fallback;
+        } catch(e) { return fallback; }
+    }
+    function save(key, val) {
+        try { Lampa.Storage.set(key,val); return true; } catch(e) { return false; }
+    }
+    function notify(s) { try { Lampa.Noty.show(escapeText(s)); } catch(e) {} }
+    function escapeText(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+    function titleOf(c) { return String(c.title || c.name || c.original_title || c.original_name || 'Без названия'); }
+    function kind(c) { return isTvCard(c)?'tv':'movie'; }
+    function caption(key) {
+        var s=GROUPS.filter(function(g){return g[0]===key;})[0];
+        return s?s[1]:key;
+    }
+    function order() {
+        var all=GROUPS.map(function(g){return g[0];}), r=[];
+        readObject(ORDER_KEY,[]).concat(all).forEach(function(k){ if (all.indexOf(k)>=0 && r.indexOf(k)<0) r.push(k); });
+        return r;
+    }
+    function menu(title,items,next,back) {
+        if (!Lampa.Select || !Lampa.Select.show) return notify('Меню недоступно в этой сборке Lampa');
+        var closed=false;
+        function ret(){try { Lampa.Controller.toggle('content'); } catch(e){}}
+        Lampa.Select.show({
+            title:escapeText(title), items:items,
+            onSelect:function(x){
+                if (closed) return;
+                closed=true;
+                try { Lampa.Select.close(); } catch(e) {}
+                ret();
+                next(x);
+            },
+            onBack:function(){if(closed)return;closed=true;ret();if(back)back();}
+        });
+    }
+    function request(path,ok,fail,priority) {
+        queued(function(yes,no){tmdbGet(path,yes,no);},ok,fail||function(){},priority);
+    }
+    function cleanCards(list) {
+        var seen={};
+        return (Array.isArray(list)?list:[]).filter(function(c){
+            if(!c||!c.id||c.adult||seen[cardKey(c)])return false;
+            seen[cardKey(c)]=true;return true;
+        });
+    }
+    function scoreClass(v) {
+        return !Number(v)?'none':v>=8?'emerald':v>=7?'green':v>=6?'gold':v>=5?'orange':'red';
+    }
+    function progressOf(c,episode) {
+        var v=episode?null:c.timeline;
+        function percent(p) {
+            if (!p || typeof p!=='object') return 0;
+            var n=Number(p.percent);
+            if (!(n>0) && Number(p.duration)>0) n=100*Number(p.time || p.position || 0)/Number(p.duration);
+            return n>0 && isFinite(n)? Math.min(100,Math.max(1,Math.round(n))):0;
+        }
+        if (percent(v)) return percent(v);
+        var original=c.original_title || c.original_name;
+        if(!original || (isTvCard(c) && !episode)) return 0;
+        try {
+            if(!Lampa.Timeline || !Lampa.Timeline.view || !Lampa.Utils || !Lampa.Utils.hash)return 0;
+            var key=episode?[episode.season_number,episode.season_number>10?':':'',episode.episode_number,original].join(''):original;
+            return percent(Lampa.Timeline.view(Lampa.Utils.hash(key)));
+        } catch(e){ return 0; }
+    }
+    var flags=readObject(FLAGS_KEY,{}), watched={}, books={}, progress={}, localBooks=readObject('rus19_books',{});
+    function indexLibrary(){
+        watched={}; books={}; progress={};
+        favoriteCards(['viewed','view']).forEach(function(c){watched[cardKey(c)]=true;});
+        favoriteCards(['book']).forEach(function(c){books[cardKey(c)]=true;});
+        favoriteCards(['history']).slice(0,120).forEach(function(c){
+            var n=progressOf(c);
+            if(n)progress[cardKey(c)]=n;
+            if(!isTvCard(c)&&n>=95)watched[cardKey(c)]=true;
+        });
+    }
+    function isSeen(c) {
+        var k=cardKey(c);
+        return flags[k]==='seen'||(flags[k]!=='again'&&!!watched[k]);
+    }
+    function allowed(c,personal){
+        if(!c || c.adult || flags[cardKey(c)]==='skip')return false;
+        return personal || !opt('rus_menu_hide_seen',true) || !isSeen(c);
+    }
+    function isBook(c){return !!(books[cardKey(c)] || localBooks[cardKey(c)]);}
+    function toggleBook(c) {
+        var k=cardKey(c), remove=isBook(c);
+        try {
+            var fav=Lampa.Favorite, method=remove?'remove':'add';
+            if(localBooks[k]||!fav||typeof fav[method]!=='function'){
+                if(books[k]&&!localBooks[k])return notify('Измените закладку в карточке Lampa');
+                var next={};
+                Object.keys(localBooks).forEach(function(key){if(key!==k)next[key]=localBooks[key];});
+                if(!remove)next[k]=c;
+                if(!save('rus19_books',next))return notify('Не удалось сохранить закладки');
+                localBooks=next;
+                if(remove)delete books[k];
+                notify(remove?'Убрано из закладок раздела':'Сохранено в закладках раздела');
+            }else{
+                fav[method]('book',c);
+                if(remove)delete books[k];else books[k]=true;
+                notify(remove?'Удалено из избранного':'Добавлено в избранное');
+            }
+        } catch(e){notify('Не удалось изменить избранное в Lampa');}
+    }
+    function setFlag(c,state) {
+        var k=cardKey(c);
+        if(state)flags[k]=state;else delete flags[k];
+        if (!save(FLAGS_KEY,flags))notify('Изменение действует до перезапуска');
+    }
+
+    // Защита действует в границах раздела. Клавиатуру рисует диалог выбора Lampa.
+    function pinRecord(){return readObject(PIN_KEY,{});}
+    function cryptoReady(){return !!(window.crypto&&window.crypto.subtle&&window.crypto.getRandomValues);}
+    function pinDigest(pin,salt,done){
+        if(!cryptoReady())return notify('Для PIN нужен Web Crypto. Откройте Lampa по HTTPS');
+        var api=window.crypto.subtle;
+        var data=new Uint8Array(pin.split('').map(function(n){return n.charCodeAt(0);}));
+        api.importKey('raw',data,'PBKDF2',false,['deriveBits']).then(function(key){
+            return api.deriveBits({name:'PBKDF2',salt:new Uint8Array(salt),iterations:120000,hash:'SHA-256'},key,256);
+        }).then(function(bytes){done(Array.prototype.join.call(new Uint8Array(bytes),'.'));},function(){notify('Браузер не поддерживает защиту PIN');});
+    }
+    function askDigits(label,ok,cancel){
+        var digits='';
+        function step(){
+            var opts='1234567890'.split('').map(function(v){return {title:v,digit:v};});
+            if(digits)opts.push({title:'Стереть цифру',erase:true});
+            menu(label+'   '+('••••'.slice(0,digits.length)+'○○○○'.slice(digits.length)),opts,function(x){
+                digits=x.erase?digits.slice(0,-1):digits+x.digit;
+                if(digits.length===4)ok(digits);else step();
+            },cancel);
+        }
+        step();
+    }
+    var failedPin=0, retryAt=0;
+    function challenge(ok,required){
+        var r=pinRecord();
+        if(!r.digest) { if(required)notify('Сначала задайте PIN в меню «Мой экран»');else ok(); return; }
+        if(Date.now()<retryAt)return notify('Подождите минуту и попробуйте снова');
+        askDigits('Родительский PIN',function(p){
+            pinDigest(p,r.salt,function(d){
+                if(d===r.digest){failedPin=0;ok();}
+                else {if(++failedPin>=5){retryAt=Date.now()+60000;failedPin=0;}notify('Неверный PIN');}
+            });
+        });
+    }
+    function configurePin(changed) {
+        if(!cryptoReady())return notify('Для PIN нужен Web Crypto. Откройте Lampa по HTTPS');
+        function setup(){
+            askDigits('Задайте 4 цифры',function(first){
+                askDigits('Повторите PIN',function(second){
+                    if(first!==second)return notify('Цифры не совпали. PIN не изменён');
+                    var salt=Array.prototype.slice.call(window.crypto.getRandomValues(new Uint8Array(16)));
+                    pinDigest(first,salt,function(d){
+                        if(save(PIN_KEY,{salt:salt,digest:d})&&pinRecord().digest===d){notify('PIN включён для «Русского» и подборок 18+');changed();}
+                        else notify('PIN не сохранён');
+                    });
+                });
+            });
+        }
+        if(!pinRecord().digest)return setup();
+        challenge(function(){
+            menu('Родительский PIN',[{title:'Изменить PIN'},{title:'Отключить PIN',off:true}],function(x){
+                if(!x.off)return setup();
+                if(save(PIN_KEY,{})&&!pinRecord().digest){notify('PIN отключён');changed();}
+            });
+        });
+    }
 
     function sectionOn(key) {
         return opt('rus_menu_sec_' + key, true);
@@ -163,13 +330,13 @@
     var tmdbErrors = 0;
     var requests = [], running = 0;
     function pump() {
-        while (running < 3 && requests.length) {
+        while (running < (lightMode()?2:3) && requests.length) {
             running++;
             requests.shift()(function () { running--; pump(); });
         }
     }
-    function queued(execute, ok, fail) {
-        requests.push(function (release) {
+    function queued(execute, ok, fail, priority) {
+        requests[priority?'unshift':'push'](function (release) {
             var settled = false;
             var timer = setTimeout(function () { finish(false); }, 10000);
             function finish(success, data) {
@@ -237,7 +404,7 @@
 
             ((json && json.results) || []).forEach(function (p) {
                 CINEMAS.forEach(function (c) {
-                    if (!found[c.id] && c.match.test(String(p.provider_name || ''))) found[c.id] = p.provider_id;
+                    if (!found[c.id] && c.match.test(String(p.provider_name || ''))) { found[c.id] = p.provider_id; rememberLogo(c.id, p.logo_path); }
                 });
             });
 
@@ -327,7 +494,7 @@
             var page = 1 + Math.floor(Math.random() * pages);
 
             tmdb.list({ url: url, page: page }, function (json) {
-                var items = (json && json.results) || [];
+                var items = cleanCards(json && json.results).filter(function(c){return allowed(c,false)&&!isAnimatedCard(c);});
                 if (!items.length) return fail();
 
                 var card = items[Math.floor(Math.random() * items.length)];
@@ -378,7 +545,7 @@
     }
 
     function isTvCard(c) {
-        return !!(c && (c.media_type === 'tv' || (c.media_type !== 'movie' && (c.original_name || c.first_air_date || c.number_of_seasons || (c.name && !c.title)))));
+        return !!(c && (c.media_type === 'tv' || c.type === 'tv' || (c.media_type !== 'movie' && (c.original_name || c.first_air_date || c.number_of_seasons || (c.name && !c.title)))));
     }
 
     // Карточки из «Избранного» Lampa: история, закладки, «смотрю» и т.п.
@@ -414,6 +581,7 @@
             }
 
             if (Array.isArray(list)) list.forEach(push);
+            if(type==='book')Object.keys(localBooks||{}).forEach(function(k){push(localBooks[k]);});
         });
 
         return out;
@@ -422,47 +590,103 @@
     function cardKey(c) { return (isTvCard(c) ? 'tv:' : 'movie:') + c.id; }
     var POSTER_KEY = 'rus_menu_posters_v17';
 
-    // Новые и ближайшие серии для сериалов из закладок и истории (кэш на 6 часов)
-    var episodeCache = {};
 
+    var episodeCache={}, pendingShows={}, upTo=15;
+    function seriesDetails(card,callback) {
+        var key=card.id, old=episodeCache[key], day=fmt(new Date());
+        if(old && old.day===day && Date.now()-old.time<3*36e5)return callback(old.info);
+        if(pendingShows[key])return pendingShows[key].push(callback);
+        pendingShows[key]=[callback];
+        function finish(info){
+            if(info)episodeCache[key]={time:Date.now(),day:day,info:info};
+            var callbacks=pendingShows[key];delete pendingShows[key];
+            callbacks.forEach(function(fn){fn(info);});
+        }
+        request('tv/'+key+'?language=ru',function(info){
+            if(!info||info.success===false)return finish(null);
+            var ids=[];
+            function consider(n){n=Number(n);if(n>0&&ids.indexOf(n)<0&&ids.length<2)ids.push(n);}
+            [info.next_episode_to_air,info.last_episode_to_air].forEach(function(e){
+                if(e && e.air_date && dayDiff(e.air_date)>=-7 && dayDiff(e.air_date)<=7)consider(e.season_number);
+            });
+            if(!Array.isArray(info.seasons))info.seasons=[];
+            info.seasons.forEach(function(s){if(s&&s.air_date&&Math.abs(dayDiff(s.air_date))<=7)consider(s.season_number);});
+            info.rusWeek=[];
+            var pending=ids.length;
+            if(!pending)return finish(info);
+            function complete(){if(!--pending)finish(info);}
+            ids.forEach(function(n){
+                request('tv/'+key+'/season/'+n+'?language=ru',function(detail){
+                    if (detail && Array.isArray(detail.episodes))info.rusWeek=info.rusWeek.concat(detail.episodes.filter(function(e){
+                        return e && e.air_date && Math.abs(dayDiff(e.air_date))<=7;
+                    }));
+                    complete();
+                },complete);
+            });
+        },function(){finish(null);});
+    }
     function loadEpisodes(done) {
-        var shows = favoriteCards(['look', 'book', 'like', 'scheduled', 'wath', 'history']).filter(isTvCard).slice(0, 15);
-        var result = [];
-        var left = shows.length;
-
-        if (!left) return done(result);
-
-        shows.forEach(function (card) {
-            function handle(info) {
-                if (info) {
-                    var last = info.last_episode_to_air;
-                    var next = info.next_episode_to_air;
-                    if (last && last.air_date && dayDiff(last.air_date) >= -7 && dayDiff(last.air_date) <= 0) {
-                        result.push({ card: card, date: last.air_date, upcoming: false, sub: 'Вышла: S' + last.season_number + ' E' + last.episode_number + ' · ' + whenText(last.air_date) });
-                    }
-                    if (next && next.air_date && dayDiff(next.air_date) >= 0 && dayDiff(next.air_date) <= 30) {
-                        result.push({ card: card, date: next.air_date, upcoming: true, sub: 'S' + next.season_number + ' E' + next.episode_number + ' · ' + humanDate(next.air_date) + ', ' + whenText(next.air_date) });
-                    }
+        var shows=favoriteCards(['look','book','like','scheduled','wath','history']).filter(function(c){return isTvCard(c)&&allowed(c,true);}).slice(0,upTo);
+        var result=[], left=shows.length, seen={}, failures=0;
+        if(!left)return done([],0);
+        shows.forEach(function(card){
+            seriesDetails(card,function(info){
+                function add(ep,premiere,future){
+                    if(!ep || !ep.air_date || !ep.season_number || !ep.episode_number)return;
+                    var d=dayDiff(ep.air_date);
+                    if(!isFinite(d)||d< -7||(d>30&&!premiere))return;
+                    var id=card.id+'-'+ep.season_number+'-'+ep.episode_number;
+                    if(seen[id])return;
+                    var pct=progressOf(card,ep);
+                    if(pct>=95 && d<=0)return;
+                    seen[id]=true;
+                    var sub=(premiere?'Сезон '+ep.season_number:'S'+ep.season_number+' E'+ep.episode_number)+' · '+humanDate(ep.air_date);
+                    if(d>=-1&&d<=1)sub+=' · '+whenText(ep.air_date);
+                    if(d>0&&ep.air_date.slice(0,4)!==String(new Date().getFullYear()))sub+=' '+ep.air_date.slice(0,4);
+                    result.push({card:card,date:ep.air_date,sub:sub,id:id,episode:ep,progress:pct,premiere:premiere,upcoming:d>0||(d===0&&future)});
                 }
-
-
-                if (--left === 0) {
-                    // сначала самые свежие вышедшие, потом ближайшие
-                    result.sort(function (a, b) { return Number(b.upcoming) - Number(a.upcoming) || (a.upcoming ? dayDiff(a.date) - dayDiff(b.date) : dayDiff(b.date) - dayDiff(a.date)); });
-                    done(result);
+                if(info){
+                    var next=info.next_episode_to_air,last=info.last_episode_to_air;
+                    add(last,!!(last&&last.season_number>1&&last.episode_number===1),false);
+                    add(next,!!(next&&next.episode_number===1&&next.season_number>1),true);
+                    (info.seasons||[]).forEach(function(s){
+                        if(s&&s.season_number>1&&s.air_date&&dayDiff(s.air_date)>=0)add({season_number:s.season_number,episode_number:1,air_date:s.air_date},true,true);
+                    });
+                    (info.rusWeek||[]).forEach(function(e){add(e,e.season_number>1&&e.episode_number===1&&dayDiff(e.air_date)>=0,dayDiff(e.air_date)>0);});
+                }else failures++;
+                if(!--left){
+                    result.sort(function(a,b){
+                        var ad=dayDiff(a.date),bd=dayDiff(b.date);
+                        return (ad<0?100000-ad:ad)-(bd<0?100000-bd:bd) || a.episode.episode_number-b.episode.episode_number;
+                    });
+                    done(result,failures);
                 }
-            }
-
-            var c = episodeCache[card.id];
-            if (c && Date.now() - c.time < 6 * 36e5) return handle(c.info);
-
-            queued(function (yes, no) { tmdbGet('tv/' + card.id + '?language=ru', yes, no); }, function (info) {
-                episodeCache[card.id] = { time: Date.now(), info: info };
-                handle(info);
-            }, function () {
-                handle(null);
             });
         });
+    }
+    function alertEpisodes(list){
+        if(!opt('rus_menu_alerts',false)||pinRecord().digest)return;
+        var seen=readObject(ALERT_KEY,[]), fresh=list.filter(function(e){
+            var n=dayDiff(e.date);return n>=-1 && n<=0 && seen.indexOf(e.id)<0;
+        });
+        if(!fresh.length)return;
+        notify('Серии по расписанию · '+titleOf(fresh[0].card)+' — '+fresh[0].sub+(fresh.length>1?' и ещё '+(fresh.length-1):''));
+        save(ALERT_KEY,seen.concat(fresh.map(function(e){return e.id;})).slice(-160));
+    }
+    function program(list,mode){
+        return list.filter(function(e){
+            var d=dayDiff(e.date);
+            if(mode==='today')return d===0;
+            if(mode==='tomorrow')return d===1;
+            if(mode==='week')return d>=0&&d<=6;
+            if(mode==='season')return e.premiere&&d>=0;
+            if(mode==='past')return d>=-7&&d<=0;
+            return true;
+        });
+    }
+    function episodeTile(e){
+        var tile=cardTile(e.card,e.sub,'clock');
+        tile.ep=e;return tile;
     }
 
     // Ближайшие российские премьеры
@@ -473,7 +697,7 @@
 
         try {
             queued(function (yes, no) { Lampa.Api.sources.tmdb.list({ url: url, page: 1 }, yes, no); }, function (json) {
-                var items = ((json && json.results) || []).filter(function (c) { return c.release_date && !isAnimatedCard(c); }).slice(0, 10);
+                var items = cleanCards(json && json.results).filter(function (c) { return c.release_date && !isAnimatedCard(c); }).slice(0, 10);
                 items.sort(function (a, b) { return String(a.release_date).localeCompare(String(b.release_date)); });
                 done(items);
             }, function () {
@@ -486,25 +710,32 @@
 
     // Рекомендации TMDB по избранному и истории; исключаем уже известные карточки.
     function loadRecommendations(done) {
-        var known = favoriteCards(['like', 'look', 'book', 'history', 'wath', 'viewed']);
-        var seeds = known.filter(function (c) { return c.original_language === 'ru' || !c.original_language; }).slice(0, 4);
+        var known=favoriteCards(['history','like','look','book','wath','viewed']), reasons=[];
+        var seeds=known.filter(function(c){return allowed(c,true)&&(!c.original_language||c.original_language==='ru');}).slice(0,4);
         var seen = {}, scores = {}, cards = {}, left = seeds.length;
         known.forEach(function (c) { seen[cardKey(c)] = true; });
         if (!left) return done([]);
         function complete() {
             if (--left) return;
             var keys = Object.keys(cards).sort(function (a, b) { return scores[b] - scores[a]; });
-            done(keys.slice(0, 12).map(function (k) { return cards[k]; }));
+            var similar=cleanCards(reasons).slice(0,8);
+            var picks=keys.map(function(k){return cards[k];});
+            if(sectionOn('because')&&sectionOn('recommend')){
+                if(picks.length<5)similar=[];
+                else {similar=similar.slice(0,Math.floor(picks.length/2));picks=picks.filter(function(c){return !similar.some(function(v){return cardKey(c)===cardKey(v);});});}
+            }
+            done(picks.slice(0,12),seeds[0],similar);
         }
         seeds.forEach(function (c) {
             queued(function (yes, no) {
                 tmdbGet((isTvCard(c) ? 'tv/' : 'movie/') + c.id + '/recommendations?language=ru', yes, no);
             }, function (json) {
                 ((json && json.results) || []).forEach(function (r, index) {
-                    if (!r.id || r.adult || r.original_language !== 'ru') return;
+                    if (!r || !r.id || r.adult || r.original_language !== 'ru') return;
                     var key = cardKey(r);
                     if (seen[key]) return;
                     cards[key] = r;
+                    if(c===seeds[0])reasons.push(r);
                     scores[key] = (scores[key] || 0) + 30 - Math.min(index, 20);
                 });
                 complete();
@@ -568,8 +799,8 @@
     }
 
     // Ленты загружаются независимо, с небольшим кэшем каталога.
-    var FEED_CACHE_KEY = 'rus_menu_feed_v182';
-    var HERO_CACHE_KEY = 'rus_menu_hero_daily_v182';
+    var FEED_CACHE_KEY = 'rus_menu_feed_v19';
+    var HERO_CACHE_KEY = 'rus_menu_hero_daily_v19';
     var FEED_KEYS = ['popularmovies','populartv','newmovies','newtv','soontv','digital','animatedmovies','animatedtv'];
     var feedCache = {};
     try {
@@ -607,7 +838,7 @@
         if (cached.length) return done(cached);
         listOf({url:feedUrl(key)}, function (json) {
             var animated = key === 'animatedmovies' || key === 'animatedtv';
-            var cards = ((json && json.results) || []).filter(function(c) {
+            var cards = cleanCards(json && json.results).filter(function(c) {
                 if (!validFeedCard(c)) return false;
                 if (!animated) return !isAnimatedCard(c);
                 // Если прокси сохранил жанры, проверяем и ответ. Иначе доверяем Discover.
@@ -635,11 +866,11 @@
         try {
             var saved = Lampa.Storage.get(HERO_CACHE_KEY, {});
             if (typeof saved === 'string') saved = JSON.parse(saved);
-            if (saved && saved.date === today && validFeedCard(saved.card) && !isAnimatedCard(saved.card) && !known[cardKey(saved.card)] && saved.card.backdrop_path) return saved.card;
+            if (saved && saved.date === today && validFeedCard(saved.card) && allowed(saved.card,false) && !isAnimatedCard(saved.card) && !known[cardKey(saved.card)] && saved.card.backdrop_path) return saved.card;
         } catch (e) {}
         for (var i = 0; i < candidates.length; i++) {
             var c = candidates[i];
-            if (validFeedCard(c) && !isAnimatedCard(c) && !known[cardKey(c)] && !seen[cardKey(c)] && c.backdrop_path) {
+            if (validFeedCard(c) && allowed(c,false) && !isAnimatedCard(c) && !known[cardKey(c)] && !seen[cardKey(c)] && c.backdrop_path) {
                 eligible.push(c); seen[cardKey(c)] = true;
             }
         }
@@ -648,6 +879,178 @@
         try { Lampa.Storage.set(HERO_CACHE_KEY, {date:today, card:picked}); } catch (e) {}
         return picked;
     }
+
+
+    // Ранжируем кандидатов TMDB с поправкой на малое число оценок.
+    function topUrl(k){
+        var tv=k==='toptv', month=k==='topmonth';
+        var field=tv?'first_air_date':'primary_release_date';
+        var first=month?fmt(new Date()).slice(0,7)+'-01':'1992-01-01';
+        return regularUrl('discover/'+(tv?'tv':'movie')+'?'+RU+'&include_adult=false&'+field+'.gte='+first+'&'+field+'.lte='+fmt(new Date())+
+            '&sort_by=vote_average.desc&vote_count.gte='+(month?1:tv?15:50)+(tv?'':'&with_runtime.gte=60'));
+    }
+    function topCards(list,k) {
+        var weight=k==='topmonth'?8:k==='toptv'?30:80;
+        function weighted(c){return (Number(c.vote_average)*Number(c.vote_count)+6*weight)/(Number(c.vote_count)+weight);}
+        return cleanCards(list).filter(function(c){
+            return validFeedCard(c)&&!isAnimatedCard(c)&&allowed(c,false)&&Number(c.vote_count)>0&&Number(c.vote_average)>0;
+        }).sort(function(a,b){return weighted(b)-weighted(a)||b.vote_count-a.vote_count;}).slice(0,10);
+    }
+    function curatedUrl(key){
+        if(key==='soviet')return regularUrl('discover/movie?'+SU+'&primary_release_date.lte=1991-12-31&sort_by=vote_count.desc');
+        return topUrl(key);
+    }
+    function loadRank(key,done){
+        var url=curatedUrl(key), old=rankCache[key], rows=[];
+        if(old&&old.url===url&&Date.now()-old.time<3*36e5)return done(old.items);
+        function finish(){
+            if(rows.length)rankCache[key]={url:url,time:Date.now(),items:rows};
+            done(rows);
+        }
+        function part(page){
+            queued(function(yes,no){Lampa.Api.sources.tmdb.list({url:url,page:page},yes,no);},function(json){
+                rows=cleanCards(rows.concat((json&&json.results)||[]));
+                if(page===1 && !lightMode() && key!=='soviet'&&json&&json.total_pages>1)return part(2);
+                finish();
+            },finish);
+        }
+        part(1);
+    }
+    var rankCache={};
+    function moodTiles(){
+        var base='discover/movie?'+RU+'&include_adult=false&primary_release_date.lte='+fmt(new Date())+'&sort_by=popularity.desc';
+        function mood(title,sub,icon,filter,colors){
+            return {title:title,sub:sub,icon:icon,url:filter,noSort:true,noCover:true,mood:true,c1:colors[0],c2:colors[1]};
+        }
+        function film(g){return regularUrl(base+'&with_genres='+g+'&with_runtime.gte=60');}
+        var surprise=mood('Удиви меня','Случайный фильм 7+','star','',['#443453','#925579']);surprise.random=true;
+        return [
+            mood('Хочу посмеяться','Комедии','laugh',film('35'),['#743d25','#bb7644']),
+            mood('Хочу драйва','Боевики и приключения','bolt',film('28|12'),['#67263b','#c0433f']),
+            mood('Хочу подумать','Детективы и триллеры','search',film('9648|53'),['#173d50','#186883']),
+            mood('Вечер вдвоём','Мелодрамы','heart',film('10749'),['#682c56','#a34969']),
+            mood('Семейный вечер','Семейное кино','home',base+'&with_genres=10751&without_genres=27,53',['#1a4b41','#43866b']),
+            mood('Есть час','До 60 минут','timer',regularUrl(base+'&with_runtime.gte=10&with_runtime.lte=60'),['#3c4467','#677dae']),
+            mood('На выходные','Завершённые мини-сериалы','series',regularUrl('discover/tv?'+RU+'&include_adult=false&with_type=2&with_status=3&sort_by=popularity.desc'),['#372b68','#6559ac']),
+            surprise
+        ];
+    }
+    function seasonalTiles(){
+        var m=new Date().getMonth()+1, base='discover/movie?'+RU+'&include_adult=false&primary_release_date.lte='+fmt(new Date())+'&sort_by=popularity.desc';
+        var defs=m===12||m<=2?[['Под Новый год','Музыкальные комедии','&with_genres=10402,35'],['Зимние сказки','Фэнтези для семьи','&with_genres=14,10751'],['В каникулы','Семейные комедии','&with_genres=35,10751']]:
+        m<=5?[['Весеннее настроение','Романтические комедии','&with_genres=35,10749'],['Ко Дню Победы','Военное кино','&with_genres=10752'],['Майские выходные','Семейные приключения','&with_genres=12,10751']]:
+        m<=8?[['Летние каникулы','Семейные приключения','&with_genres=12,10751'],['Лёгкое кино','Комедии до 90 минут','&with_genres=35&with_runtime.lte=90'],['В дорогу','Приключения','&with_genres=12']]:
+        [['Осенний вечер','Камерные драмы','&with_genres=18&with_runtime.lte=110'],['Тайны октября','Детективы','&with_genres=9648'],['Когда за окном дождь','Романтика','&with_genres=10749']];
+        return defs.map(function(d,i){return {title:d[0],sub:d[1],url:base+d[2],noSort:true,icon:['calendar','film','home'][i],c1:'#1e3843',c2:'#477884'};});
+    }
+
+    var detailsCache={}, detailWait={}, logos=readObject(LOGO_KEY,{}), logoWait={};
+    function enrich(c,done) {
+        var k=cardKey(c), entry=detailsCache[k];
+        if(entry && Date.now()-entry.time<3*36e5)return done(entry.info);
+        if(detailWait[k])return detailWait[k].push(done);
+        detailWait[k]=[done];
+        function finish(info){
+            if(info){
+                if(Object.keys(detailsCache).length>=50)delete detailsCache[Object.keys(detailsCache)[0]];
+                detailsCache[k]={time:Date.now(),info:info};
+            }
+            var waiting=detailWait[k];delete detailWait[k];waiting.forEach(function(fn){fn(info||{});});
+        }
+        request(kind(c)+'/'+c.id+'?language=ru-RU&append_to_response=videos,'+(isTvCard(c)?'content_ratings':'release_dates'),finish,function(){finish(null);},true);
+    }
+    function ruCertificate(d){
+        var list=(d.content_ratings||d.release_dates||{}).results||[], ages=[];
+        if(!Array.isArray(list))return '';
+        list.forEach(function(area){
+            if(!area||area.iso_3166_1!=='RU')return;
+            function take(v){var m=String(v||'').trim().match(/^(0|6|12|16|18)\+?$/);if(m)ages.push(Number(m[1]));}
+            take(area.rating);
+            if(Array.isArray(area.release_dates))area.release_dates.forEach(function(v){if(v)take(v.certification);});
+        });
+        return ages.length?Math.max.apply(Math,ages)+'+':'';
+    }
+    function heroMeta(c,d){
+        var m=cardMeta(c), tv=isTvCard(c), r=tv?(d.episode_run_time||[])[0]||((d.last_episode_to_air||{}).runtime):d.runtime;
+        var rawGenres=Array.isArray(d.genres)?d.genres:Array.isArray(c.genres)?c.genres:[];
+        var genres=rawGenres.map(function(g){return g&&(typeof g==='string'?g:g.name);}).filter(Boolean).slice(0,2);
+        var length=r>0?(tv?'серия ':'')+(r>=60?Math.floor(r/60)+' ч ':'')+(r%60?r%60+' мин':''):'';
+        return [m.year,m.type,genres.join(', '),length.trim(),ruCertificate(d)].filter(Boolean).join('   ·   ');
+    }
+    function youtubeKey(videos){
+        var list=(videos&&Array.isArray(videos.results)?videos.results:[]).filter(function(x){
+            return x && x.site==='YouTube' && x.type==='Trailer' && /^[a-zA-Z0-9_-]{11}$/.test(x.key);
+        });
+        function rank(v){return (v.iso_639_1==='ru'?2:0)+(v.official?1:0);}
+        list.sort(function(a,b){return rank(b)-rank(a);});
+        return list.length?list[0].key:'';
+    }
+    function openTrailer(c,active){
+        function launch(key){
+            if(!active())return;
+            if(!key)return notify('Для этой карточки в TMDB нет доступного трейлера');
+            var url='https://www.youtube.com/watch?v='+key;
+            // После сетевого запроса браузеру требуется новое действие пользователя.
+            function open(){
+                if(!active())return;
+                try {
+                    var tab=window.open(url,'_blank');
+                    if(tab){try{tab.opener=null;}catch(e){}return;}
+                }catch(e){}
+                notify('Не удалось открыть YouTube. Проверьте разрешение на открытие ссылок');
+            }
+            menu(titleOf(c),[{title:'Открыть трейлер на YouTube',play:true},{title:'Отмена'}],function(x){if(x.play)open();});
+        }
+        enrich(c,function(d){
+            if(!active())return;
+            var key=youtubeKey(d.videos);
+            if(key)return launch(key);
+            request(kind(c)+'/'+c.id+'/videos?language=en-US',function(v){launch(youtubeKey(v));},function(){if(active())notify('Не удалось запросить трейлер');},true);
+        });
+    }
+    function rememberLogo(id,path){
+        if(!path)return;
+        logos[id]={path:path,time:Date.now()};save(LOGO_KEY,logos);
+    }
+    function brandLogo(c,el,alive){
+        function show(path){
+            if(!path||!alive())return;
+            var img=$('<img class="rus-brand-logo" alt="">');
+            img.on('load',function(){if(alive())el.addClass('rus-logo-ready');});
+            img.on('error',function(){img.remove();});
+            el.append(img);img.attr('src',imageUrl(path,'w185'));
+        }
+        var record=logos[c.id];
+        if(record&&Date.now()-record.time<6048e5)return show(record.path);
+        if(c.noNetwork||lightMode())return;
+        if(logoWait[c.id])return logoWait[c.id].push(show);
+        logoWait[c.id]=[show];
+        function finish(res){
+            var path=res&&res.logo_path;
+            if(path)rememberLogo(c.id,path);
+            var fns=logoWait[c.id];delete logoWait[c.id];fns.forEach(function(f){f(path);});
+        }
+        request('network/'+c.id,finish,function(){finish(null);});
+    }
+    function blendArtwork(target,path,size,alive){
+        if(!target||!target.length)return;
+        var node=target[0];
+        if(node.rusPath===path)return;
+        node.rusPath=path;
+        if(!path){target.empty();return;}
+        var img=$(document.createElement('img')).addClass('rus-backdrop').attr('alt','');
+        img.on('load',function(){
+            if(!alive()||node.rusPath!==path)return;
+            var old=target.children();
+            target.append(img);
+            if(lightMode()){img.addClass('visible');old.remove();return;}
+            setTimeout(function(){if(alive())img.addClass('visible');},20);
+            setTimeout(function(){old.remove();},580);
+        });
+        img.on('error',function(){if(node.rusPath===path){target.empty();node.rusPath='';}});
+        img.attr('src',imageUrl(path,size));
+    }
+
 
     // ---------- как отсортирована подборка ----------
 
@@ -747,15 +1150,41 @@
                 if (['now','mycinemas','films','picks','genres','years','channels','cinemas','digital','soon'].indexOf(key) >= 0) {
                     tiles.forEach(function (tile) { if (tile.url) tile.url = regularUrl(tile.url); });
                 }
-                SECTIONS.forEach(function (s) { if (s[0] === key) list.push({ key: key, title: s[1], tiles: tiles }); });
+                tiles=tiles.filter(function(tile){return !tile.card || allowed(tile.card,key==='continue'||key==='episodes');});
+                var heading=caption(key);
+                if(key==='because'&&personal.reason&&!allowed(personal.reason,true))tiles=[];
+                if(key==='because'&&personal.reason){
+                    var fromHistory=personal.history.some(function(c){return cardKey(c)===cardKey(personal.reason);});
+                    heading=(fromHistory?'Потому что вы смотрели «':'Похоже на «')+titleOf(personal.reason)+'»';
+                }
+                if(key.indexOf('top')===0&&tiles.length<10)heading=({topfilm:'Лучшие фильмы',toptv:'Лучшие сериалы',topmonth:'Лучшие новинки месяца'})[key];
+                list.push({key:key,title:heading,tiles:tiles});
             }
         }
 
         // Личное: продолжить, новые серии, скоро выйдет
         section('continue', personal.history.map(function (c) { return cardTile(c); }));
 
-        section('episodes', personal.episodes.map(function (e) { return cardTile(e.card, e.sub, 'clock'); }));
-        section('recommend', personal.recommend.map(function (c) { return cardTile(c, 'На основе ваших интересов', 'star'); }));
+
+        var modes=program(personal.episodes,personal.calendarMode||'all').filter(function(e){return allowed(e.card,true);});
+        var episodeTiles=modes.map(episodeTile);
+        episodeTiles.unshift({title:personal.calendarLabel||'Расписание',sub:personal.calendarLoading?'Загружаем даты…':modes.length?'Сегодня, завтра, неделя':personal.calendarErrors?'Часть дат недоступна':'Нет серий на эти даты',calendarAction:true,icon:'calendar',c1:'#1e3341',c2:'#35647c'});
+        if(!modes.length){
+            episodeTiles.push({title:'Серии недели',sub:'Все российские сериалы',icon:'series',noSort:true,noCover:true,
+                url:regularUrl('discover/tv?'+RU+'&air_date.gte='+t+'&air_date.lte='+daysAhead(6)+'&sort_by=popularity.desc'),c1:'#243051',c2:'#594a86'});
+            episodeTiles.push({title:'Скоро премьера',sub:'Новые сериалы',icon:'clock',noSort:true,noCover:true,url:feedUrl('soontv'),c1:'#2f4655',c2:'#316560'});
+        }
+        section('episodes',episodeTiles);
+        section('moods',moodTiles());
+        ['topfilm','toptv','topmonth'].forEach(function(k){
+            var ranked=topCards(personal[k]||[],k);
+            section(k,ranked.map(function(c,n){var t=cardTile(c);t.rank=n+1;return t;}));
+        });
+        section('recommend',personal.recommend.map(function(c){return cardTile(c);}));
+        section('because',(personal.related||[]).map(function(c){return cardTile(c);}));
+        section('soviet',(personal.soviet||[]).filter(function(c){return !isAnimatedCard(c);}).slice(0,12).map(function(c){return cardTile(c);}).concat([{title:'Весь каталог',sub:'Советское кино',more:!!(personal.soviet||[]).length,noCover:true,noSort:true,url:curatedUrl('soviet'),icon:'film',c1:'#622929',c2:'#9a4a35'}]));
+        section('seasonal',seasonalTiles());
+
         ['popularmovies','populartv','newmovies','newtv','soontv'].forEach(function (key) {
             var cards = (personal[key] || []).map(function (c) {
                 return key === 'soontv' && c.first_air_date ? cardTile(c, 'Премьера '+humanDate(c.first_air_date)+' · '+whenText(c.first_air_date), 'calendar') : cardTile(c);
@@ -770,6 +1199,7 @@
             { title: 'Скоро онлайн', sub: 'Ближайшие 60 дней', icon:'calendar', noSort:true, more:digitalCards.length>0, url: digital + '&release_date.gte=' + daysAhead(1) + '&release_date.lte=' + daysAhead(60) + '&sort_by=primary_release_date.asc', c1:'#244b39', c2:'#47885c' }
         ]));
         section('tools', [
+            { title:'Мой экран', sub:'Порядок, избранное, PIN', icon:'list', customizeAction:true, c1:'#3c3444', c2:'#645572' },
             { title:'Умный подбор', sub:'Жанр, год, рейтинг, длительность', icon:'search', action:openFilters, c1:'#24344a', c2:'#496484' }
         ]);
 
@@ -816,7 +1246,7 @@
         }).map(function (c) {
             return {
                 title: c.name, sub: prov(c.id) ? 'Фильмы и сериалы' : 'Сериалы', icon: 'play',
-                service: c.id, url: cinemaSeriesUrl(c, 'popular'), c1: c.c1, c2: c.c2, light: c.light
+                service: c.id, noCover: true, url: cinemaSeriesUrl(c, 'popular'), c1: c.c1, c2: c.c2, light: c.light
             };
         }));
 
@@ -899,7 +1329,8 @@
         }
         section('genres', genres);
 
-        return list;
+        var sequence=order();
+        return list.sort(function(a,b){return sequence.indexOf(a.key)-sequence.indexOf(b.key);});
     }
 
     // ---------- оформление ----------
@@ -986,6 +1417,111 @@
             '.rus-tile__name{font-size:1.15em}.rus-tile__icon{width:1.8em;height:1.8em}' +
             '.rus-hero{height:17em}.rus-hero__content{max-width:95%;padding:1.05em}.rus-hero__title{font-size:1.9em}.rus-hero__overview{font-size:.93em}.rus-hero__cta{margin-top:.65em;padding:.5em .8em}}';
 
+        css += ".rus-frame{position:relative;isolation:isolate;color:#f8f6f1;background:#0d1119;min-height:100%}" +
+            ".rus-ambient{position:absolute;z-index:-1;top:0;left:0;bottom:0;right:0;overflow:hidden;pointer-events:none;opacity:.29}" +
+            ".rus-ambient:after{content:\"\";position:absolute;inset:0;left:0;right:0;top:0;bottom:0;background:linear-gradient(180deg,rgba(13,17,25,.35),rgba(13,17,25,.87))}" +
+            ".rus-backdrop{display:block;width:100%;height:100%;object-fit:cover;object-position:55% 40%;position:absolute;left:0;top:0;opacity:0;transition:opacity .52s ease}" +
+            ".rus-backdrop.visible{opacity:1}" +
+            ".rus-menu .rus-hero{height:22.4em;background:linear-gradient(125deg,#181e2e,#38394b);display:block;border:0;border-radius:1em;box-shadow:0 .7em 1.8em #06090f42}" +
+            ".rus-menu .rus-hero__art{overflow:hidden}" +
+            ".rus-menu .rus-hero__shade{background:linear-gradient(90deg,rgba(10,15,24,.98),rgba(10,15,24,.72) 39%,rgba(10,15,24,.04) 84%),linear-gradient(0deg,#0c121ee6,transparent 58%)}" +
+            ".rus-hero .rus-hero__content{position:absolute;bottom:5.7em;left:0;padding:0 2.25em;max-width:71%;width:48em}" +
+            ".rus-hero .rus-hero__eyebrow{display:flex;align-items:center;font-size:.81em;letter-spacing:.13em;text-transform:uppercase;margin-bottom:.88em;color:#ffda99}" +
+            ".rus-hero__eyebrow:before{content:\"\";width:1.9em;height:2px;margin-right:.8em;background:#f8cf87}" +
+            ".rus-hero .rus-hero__title{font-size:2.82em;line-height:1.06;font-weight:800;letter-spacing:-.03em}" +
+            ".rus-hero .rus-hero__meta{display:flex;align-items:center;flex-wrap:wrap;font-size:1em;color:#edeff4;margin:.68em 0;line-height:1.35}" +
+            ".rus-hero__score{font-weight:750;margin-right:.8em;padding:.14em .48em;border-radius:.32em;font-size:.92em;white-space:nowrap}" +
+            ".rus-hero__score:empty{display:none}" +
+            ".rus-hero .rus-hero__overview{font-size:1em;color:#d0d5df;max-width:35em}" +
+            ".rus-hero .rus-actions{position:absolute;bottom:1.22em;left:2em;width:calc(100% - 13em);margin:0;padding:.28em;align-items:center}" +
+            ".rus-button{box-sizing:border-box;display:flex;align-items:center;justify-content:center;flex:0 0 auto;min-height:2.95em;line-height:1;font-size:1em;border-radius:.6em;margin-right:.54em;padding:.65em 1.02em;color:#fff;background:rgba(60,70,88,.84);border:2px solid transparent;font-weight:650;transition:background .16s}" +
+            ".rus-button i{display:flex;width:1.2em;height:1.2em;align-items:center;justify-content:center}" +
+            ".rus-button i svg{width:100%;height:100%}" +
+            ".rus-button span{margin-left:.55em}" +
+            ".rus-button.rus-primary{background:#f5ce92;color:#1b1920}" +
+            ".rus-button.rus-round{border-radius:50%;width:2.95em;padding:0}" +
+            ".rus-round span{display:none}" +
+            ".rus-button.focus{border-color:#fff;box-shadow:0 0 0 .11em #eac68c;background:#fff2d6;color:#181d25}" +
+            ".rus-dots{position:absolute;right:2.25em;bottom:2.78em;display:flex;align-items:center}" +
+            ".rus-dots i{border-radius:.5em;width:.43em;height:.43em;background:#fff8;margin-left:.42em}" +
+            ".rus-dots .current{width:1.65em;background:#f9d69f;transition:width .25s}" +
+            ".rus-frame [data-tone=\"emerald\"]{background:#00624b;color:#e3fff4}" +
+            ".rus-frame [data-tone=\"green\"]{background:#38642c;color:#f0ffda}" +
+            ".rus-frame [data-tone=\"gold\"]{background:#efc55b;color:#2d2209}" +
+            ".rus-frame [data-tone=\"orange\"]{background:#c05619;color:#fff8f1}" +
+            ".rus-frame [data-tone=\"red\"]{background:#a3233a;color:#fffafa}" +
+            ".rus-tile__progress{z-index:2;position:absolute;left:0;right:0;bottom:0;height:.25em;background:#0009}" +
+            ".rus-tile__progress i{display:block;height:100%;background:#ffcf80}" +
+            ".rus-tile .rus-seen{z-index:2;position:absolute;top:.52em;right:.4em;font-size:.8em;color:white;background:#101722d9;padding:.16em .4em;border-radius:.35em}" +
+            ".rus-menu .rus-mood{width:12.4em;min-width:12.4em;height:7.45em;padding:.85em;border-radius:.8em}" +
+            ".rus-mood .rus-tile__bar,.rus-brand .rus-tile__bar,.rus-brand .rus-tile__icon{display:none}" +
+            ".rus-mood .rus-tile__icon{top:.68em;left:.88em;opacity:.97;width:1.73em;height:1.73em}" +
+            ".rus-mood .rus-tile__name{font-size:1.16em}.rus-menu .rus-tile.rus-mood{min-height:7.45em}" +
+            ".rus-mood .rus-tile__sub{font-size:.84em}" +
+            ".rus-brand{justify-content:center;align-items:center;text-align:center}" +
+            ".rus-brand .rus-tile__name{font-size:1.68em;letter-spacing:-.045em}" +
+            ".rus-brand-logo{display:block;position:absolute;max-width:76%;max-height:53%;width:auto;height:auto;left:50%;top:44%;transform:translate(-50%,-50%);border-radius:.35em;object-fit:contain;opacity:0}" +
+            ".rus-logo-ready .rus-brand-logo{opacity:1}" +
+            ".rus-logo-ready .rus-tile__name,.rus-logo-ready .rus-shop-name{display:none}" +
+            ".rus-brand.rus-logo-ready .rus-tile__info{position:absolute;left:0;right:0;bottom:.86em}" +
+            ".rus-shop{height:8em;display:flex;align-items:center;justify-content:center;position:relative;border-radius:.8em}" +
+            ".rus-shop-name{font-weight:850;font-size:2.1em}" +
+            ".rus-shop .rus-brand-logo{top:50%;max-height:68%}" +
+            ".rus-menu .rus-ranked{position:relative;overflow:visible;margin-left:3.45em;margin-right:1em}" +
+            ".rus-menu .rus-ranked.rus-double{margin-left:4.7em;margin-right:.3em}" +
+            ".rus-ranked .rus-tile__art{overflow:hidden;border-radius:.5em .5em 0 0}" +
+            ".rus-rank{position:absolute;left:-.43em;top:.42em;font-size:8em;letter-spacing:-.09em;font-weight:900;line-height:.96;color:#182234;-webkit-text-stroke:.017em #bec9d8;pointer-events:none;z-index:0}" +
+            ".rus-ranked.rus-double .rus-rank{font-size:6.25em;left:-.77em;top:.74em}" +
+            ".rus-ranked.focus .rus-rank{-webkit-text-stroke-color:#f8ce86;color:#463928}" +
+            ".rus-ranked .rus-tile__art,.rus-ranked .rus-tile__info{z-index:1}" +
+            ".rus-menu__calendar .rus-tile.rus-schedule{width:11.2em;min-width:11.2em;align-self:stretch;min-height:8.6em;height:auto;justify-content:center;text-align:center}" +
+            ".rus-schedule .rus-tile__name{font-size:1.15em}" +
+            ".rus-schedule .rus-tile__icon{position:static;align-self:center;margin-bottom:.6em}" +
+            ".rus-schedule .rus-tile__sub{font-size:.85em}" +
+            ".rus-menu .rus-locked{min-height:12em;height:auto;width:100%;align-items:center;justify-content:center;text-align:center;background:#202d41}" +
+            ".rus-locked .rus-tile__icon{position:static;margin-bottom:1em}" +
+            ".rus-lite .rus-backdrop,.rus-lite .rus-button,.rus-lite .rus-dots i{transition:none!important}" +
+            ".rus-lite .rus-ambient{display:none}" +
+            ".rus-hero .rus-actions .rus-button:last-child{margin-right:0}" +
+            ".rus-button.rus-settings{border-radius:.6em;padding:.6em .95em;width:auto}.rus-settings span{display:inline}" +
+            ".rus-medium .rus-dots{bottom:auto;top:1.2em;right:1.4em}.rus-medium .rus-actions{width:calc(100% - 2.4em);left:1.2em}" +
+            ".rus-medium .rus-settings span,.rus-narrow .rus-fav span,.rus-compact .rus-trailer span{display:none}" +
+            ".rus-medium .rus-settings,.rus-narrow .rus-fav,.rus-compact .rus-trailer{width:2.95em;padding:0}" +
+            ".rus-narrow .rus-hero__content{max-width:100%;padding:0 1.4em}.rus-narrow .rus-hero__title{font-size:2.05em}" +
+            ".rus-narrow .rus-actions{font-size:.87em;left:.85em;width:calc(100% - 1.7em)}" +
+            ".rus-narrow .rus-button{margin-right:.35em}.rus-narrow .rus-hero__meta{font-size:.9em}" +
+            ".rus-compact .rus-hero__title{font-size:1.72em}.rus-compact .rus-hero__content{padding:0 .94em;bottom:4.7em}" +
+            ".rus-compact .rus-hero__meta{font-size:.82em}.rus-compact .rus-actions{font-size:.82em;left:.45em;width:calc(100% - .9em)}" +
+            ".rus-compact .rus-primary{padding:0 .65em}.rus-compact .rus-primary i{display:none}.rus-compact .rus-primary span{margin-left:0}" +
+            ".rus-hero .rus-meta-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}" +
+            ".rus-frame .rus-hero__score{flex:none}.rus-frame .rus-hero__meta{flex-wrap:nowrap}" +
+            ".rus-no-choice .rus-dots{display:none}.rus-no-choice .rus-round:not(.rus-settings){opacity:.42}" +
+            ".rus-menu__section .rus-brand{justify-content:center}.rus-menu .rus-locked{justify-content:center}" +
+            ".rus-hero .rus-button{white-space:nowrap}" +
+            ".rus-menu .rus-hero.rus-tiny .rus-actions{font-size:.76em;left:.35em;width:calc(100% - .7em);bottom:1.28em}" +
+            ".rus-menu .rus-hero.rus-tiny .rus-button{margin-right:.22em;padding:0;width:2.86em;min-height:2.86em}" +
+            ".rus-menu .rus-hero.rus-tiny .rus-primary{width:auto;padding:0 .54em}.rus-tiny .rus-hero__title{font-size:1.68em}" +
+            ".rus-menu .rus-hero.rus-tiny .rus-hero__eyebrow{font-size:.68em}.rus-menu .rus-hero.rus-tiny .rus-hero__overview{font-size:.9em}" +
+            "@media(max-width:980px){" +
+            ".rus-hero .rus-hero__content{max-width:91%}" +
+            ".rus-hero .rus-actions{left:1.2em;width:calc(100% - 2.4em)}" +
+            ".rus-hero .rus-dots{bottom:auto;top:1.3em;right:1.45em}" +
+            ".rus-hero .rus-hero__content{padding:0 1.45em}" +
+            "}" +
+            "@media(max-width:720px){" +
+            ".rus-menu .rus-hero{height:20em}" +
+            ".rus-hero .rus-hero__content{max-width:100%;bottom:5.1em;padding:0 1em}" +
+            ".rus-hero .rus-hero__title{font-size:1.88em}" +
+            ".rus-hero .rus-hero__meta{font-size:.88em;line-height:1.35}" +
+            ".rus-hero .rus-hero__overview{font-size:.94em}" +
+            ".rus-hero .rus-dots{bottom:auto;top:.8em;right:1em}" +
+            ".rus-hero .rus-actions{font-size:.9em;bottom:.9em;left:.72em;width:calc(100% - 1.45em)}" +
+            ".rus-button{padding:.52em .72em;margin-right:.35em}" +
+            ".rus-fav span{display:none}.rus-fav{width:2.95em}" +
+            ".rus-menu .rus-menu__title{font-size:1.32em}" +
+            ".rus-menu .rus-menu__calendar .rus-tile.rus-schedule{height:auto;min-height:8em}" +
+            "}" +
+            "@media(prefers-reduced-motion:reduce){.rus-frame .rus-backdrop,.rus-button,.rus-dots i{transition:none!important}}";
         $('<style id="rus-menu-style">' + css + '</style>').appendTo('head');
     }
 
@@ -1037,7 +1573,7 @@
                         listOf(job.tile, function (json) {
                             try {
                                 if (stopped) return;
-                                var items = (json && json.results) || [];
+                                var items = cleanCards(json && json.results).filter(function(c){return allowed(c,false);});
                                 var pick = '';
                                 for (var i = 0; i < items.length && !pick; i++) pick = items[i].backdrop_path || '';
                                 if (!pick) for (var j = 0; j < items.length && !pick; j++) pick = items[j].poster_path || '';
@@ -1057,6 +1593,7 @@
 
     // ---------- страница с плитками ----------
 
+    var grantedShop=null;
     function Page(object) {
         var self = this;
         var scroll = new Lampa.Scroll({ mask: true, over: true, step: 300 });
@@ -1067,7 +1604,7 @@
         var trouble = false;
         var destroyed = false;
         var personal = {history:[], episodes:[], soon:[], recommend:[], popularmovies:[], populartv:[], newmovies:[], newtv:[], soontv:[], digital:[], animatedmovies:[], animatedtv:[]};
-        var hero = null, featured = null;
+        var hero = null, featured = null, feedSuccess=0, feedFailures=0;
         var focusTimers = [];
 
         // Картинку ставим, только когда плитка попала на экран, — бережём слабые телевизоры
@@ -1135,7 +1672,7 @@
             // offsetLeft/offsetWidth и scrollLeft используют одни CSS-единицы,
             // даже если Lampa масштабирует экран CSS transform/zoom.
             if (node.offsetParent !== row || !row.clientWidth) return;
-            var pad = 5, left = node.offsetLeft, right = left + node.offsetWidth;
+            var pad = 5, left = node.offsetLeft - (node.rusTile && node.rusTile.rank ? Math.round(node.offsetWidth*(node.rusTile.rank===10 ? .48 : .35)) : 0), right = node.offsetLeft + node.offsetWidth;
             var current = row.scrollLeft, next = current;
             if (left - pad < current) next = left - pad;
             else if (right + pad > current + row.clientWidth) next = right + pad - row.clientWidth;
@@ -1151,7 +1688,15 @@
             last = el[0];
             var row = last && last.parentNode;
             if (row && row.classList && row.classList.contains('rus-menu__grid')) row.rusLast = last;
-            scroll.update(el, false);
+            var heroFocus=hero&&hero[0].contains(last);
+            if(heroFocus){
+                clearTimeout(previewTimer);lastHeroAction=Date.now();
+                if(previewCard){
+                    savedPreview='';previewCard=null;blendArtwork(bg,'','w780',alive);
+                    if(featured)paintHero(featured,false);
+                }
+            }else if(!locked)updatePreview(last.rusTile);
+            scroll.update(heroFocus?hero:el,false);
             clearFocusTimers();
             var node = last;
             ensureTileVisible(node);
@@ -1211,31 +1756,242 @@
             return focusElement(row.rusLast && row.contains(row.rusLast) ? row.rusLast : row.firstElementChild);
         }
 
-        function updateHero() {
-            if (!hero || destroyed) return;
-            var c = heroCard(personal);
-            featured = c;
-            var m = c ? cardMeta(c) : null;
-            hero.find('.rus-hero__eyebrow').text(c ? 'Выбор на сегодня' : 'Русское кино и сериалы');
-            hero.find('.rus-hero__title').text(c ? (c.title || c.name) : 'Что посмотреть сегодня?');
-            hero.find('.rus-hero__meta').text(c ? [m.rating ? 'TMDB '+m.rating : '',m.year,m.type].filter(function(x){return x;}).join('  ·  ') : '');
-            hero.find('.rus-hero__overview').text(c && c.overview ? c.overview : (c ? '' : 'Подберите фильм по жанру, году и рейтингу.'));
-            hero.find('.rus-hero__cta').text(c ? 'Открыть карточку' : 'Подобрать фильм');
-            hero.find('.rus-hero__art').css('background-image', c && c.backdrop_path && opt('rus_menu_posters',true) ? 'url("' + imageUrl(c.backdrop_path,'w780') + '")' : 'none');
+
+        var slides=[], slideIndex=0, slideTimer=0, previewTimer=0, heroSerial=0, lastHeroAction=0;
+        var paused=false, savedPreview='', previewCard=null, runningPage=false, locked=false;
+        var bg=$('<div class="rus-ambient" aria-hidden="true"></div>');
+        html.addClass('rus-frame').append(bg);
+        if(lightMode())html.addClass('rus-lite');
+        function alive(){return !destroyed;}
+        function inPage(){
+            if(destroyed||paused)return false;
+            try{
+                var a=Lampa.Activity.active();
+                return !a || a===object || !!(self.activity && a.activity===self.activity) ||
+                    (a.component===COMPONENT && a.rus_service===object.rus_service && !!a.rus_kids===!!object.rus_kids);
+            }catch(e){return true;}
+        }
+        function updatePreview(tile) {
+            clearTimeout(previewTimer);
+            if(!opt('rus_menu_posters',true)||!opt('rus_menu_preview',true)||lightMode())return;
+            var c=tile&&tile.card;
+            previewTimer=setTimeout(function(){
+                if(!inPage())return;
+                var path=(c&&(c.backdrop_path||c.poster_path))||'';
+                if(!c && !savedPreview && !previewCard)return;
+                if(c&&previewCard&&cardKey(c)===cardKey(previewCard)&&path===savedPreview)return;
+                previewCard=c||null;
+                savedPreview=path;
+                blendArtwork(bg,savedPreview,'w780',alive);
+                if(hero)paintHero(c||slides[slideIndex],!!c);
+            },440);
+        }
+        function stopSlides(){clearTimeout(slideTimer);slideTimer=0;}
+        function armSlides(){
+            stopSlides();
+            if(lightMode()||!hero||paused||!opt('rus_menu_rotate',true)||slides.length<2)return;
+            slideTimer=setTimeout(function(){
+                var ready=inPage()&&(!last||hero[0].contains(last));
+                try{if(Lampa.Controller.enabled().name!=='content')ready=false;}catch(e){}
+                if(ready&&(!last||last===hero.find('.rus-primary')[0])&&Date.now()-lastHeroAction>=11000)moveSlide(1);
+                else armSlides();
+            },12000);
+        }
+        function moveSlide(n){
+            if(!slides.length)return notify('Пока нет других рекомендаций');
+            slideIndex=(slideIndex+n+slides.length)%slides.length;
+            paintHero(slides[slideIndex],false);armSlides();
+        }
+        function paintHero(c,preview){
+            if(!hero||destroyed)return;
+            var revision=++heroSerial;
+            featured=c||null;
+            var m=c?cardMeta(c):{};
+            hero.find('.rus-hero__eyebrow').text(preview?'В фокусе':c?'Выбор на сегодня':'Русское кино и сериалы');
+            hero.find('.rus-hero__title').text(c?titleOf(c):'Что посмотреть вечером?');
+            hero.find('.rus-meta-text').text(c?heroMeta(c,{}):'');
+            hero.find('.rus-hero__score').attr('data-tone',scoreClass(m.rating)).text(m.rating?'TMDB '+m.rating:'');
+            hero.find('.rus-hero__overview').text(c?(c.overview||''):'Выберите настроение или подберите фильм по жанру и году.');
+            hero.find('.rus-primary span').text(c?'Подробнее':'Подобрать');
+            hero.find('.rus-primary').attr('aria-label',c?'Подробнее':'Подобрать');
+            hero.find('.rus-trailer span').text(c?'Трейлер':'Удиви меня');
+            hero.find('.rus-trailer').attr('aria-label',c?'Трейлер':'Удиви меня');
+            if(c)hero.removeClass('rus-no-choice');else hero.addClass('rus-no-choice');
+            hero.find('.rus-fav span').text(c?(isBook(c)?'В избранном':'В избранное'):'Избранное');
+            var indicators=hero.find('.rus-dots');indicators.empty();
+            slides.forEach(function(x,i){
+                indicators.append($('<i></i>').addClass(!preview&&slideIndex===i?'current':'other'));
+            });
+            var path=c&&opt('rus_menu_posters',true)&&(c.backdrop_path||c.poster_path);
+            blendArtwork(hero.find('.rus-hero__art'),path||'',lightMode()?'w780':'w1280',alive);
+            if(!c||preview)return;
+            enrich(c,function(d){
+                if(destroyed||revision!==heroSerial)return;
+                hero.find('.rus-meta-text').text(heroMeta(c,d));
+                if(!c.overview&&d.overview)hero.find('.rus-hero__overview').text(d.overview);
+            });
+        }
+        function updateHero(){
+            if(!hero||destroyed)return;
+            var first=heroCard(personal);
+            var pool=cleanCards((first?[first]:[]).concat(personal.recommend||[],personal.popularmovies||[],personal.populartv||[],personal.newmovies||[],personal.newtv||[]));
+            var history={};personal.history.forEach(function(c){history[cardKey(c)]=true;});
+            pool=pool.filter(function(c){return validFeedCard(c)&&!isAnimatedCard(c)&&!history[cardKey(c)]&&allowed(c,false)&&c.backdrop_path;});
+            var previous=slides[slideIndex];
+            var stable=slides.filter(function(old){return pool.some(function(c){return cardKey(c)===cardKey(old);});});
+            // Чередуем фильмы и сериалы даже при разной скорости загрузки лент.
+            var result=stable.length?[stable[0]]:[], movies=pool.filter(function(c){return !isTvCard(c);}), series=pool.filter(isTvCard);
+            if(!result.length&&pool.length)result.push(pool[0]);
+            for(var i=0;i<Math.max(movies.length,series.length);i++){
+                if(series[i])result.push(series[i]);if(movies[i])result.push(movies[i]);
+            }
+            slides=cleanCards(result).slice(0,5);
+            slideIndex=0;
+            if(previous)slides.forEach(function(x,n){if(cardKey(x)===cardKey(previous))slideIndex=n;});
+            if(!last||hero[0].contains(last)||!featured||!allowed(featured,false)){
+                paintHero(slides[slideIndex],false);
+            }
+            armSlides();
+        }
+        function fitHero(){
+            if(!hero||destroyed||!hero[0].clientWidth)return;
+            var unit=parseFloat(window.getComputedStyle(hero[0]).fontSize)||16;
+            var width=hero[0].clientWidth/unit;
+            function apply(name,active){if(active)hero.addClass(name);else hero.removeClass(name);}
+            apply('rus-medium',width<62);apply('rus-narrow',width<45);apply('rus-compact',width<33);apply('rus-tiny',width<24);
+        }
+        function buildHero(){
+            if(!opt('rus_menu_hero',true))return;
+            hero=$('<div class="rus-hero"><div class="rus-hero__art"></div><div class="rus-hero__shade"></div>'+
+                '<div class="rus-hero__content"><div class="rus-hero__eyebrow"></div><div class="rus-hero__title"></div>'+
+                '<div class="rus-hero__meta"><span class="rus-hero__score"></span><span class="rus-meta-text"></span></div>'+
+                '<div class="rus-hero__overview"></div></div><div class="rus-dots"></div></div>');
+            var row=$('<div class="rus-menu__grid rus-actions"></div>');
+            function button(cls,icon,label,action){
+                var b=$('<div class="selector rus-button '+cls+'"><i></i><span></span></div>');
+                b.find('i').html(icon);b.find('span').text(label);
+                b.attr('title',label).attr('aria-label',label).attr('role','button');
+                b.on('hover:focus',function(){focusTile(b);});
+                b.on('hover:enter',function(){lastHeroAction=Date.now();action();});
+                b.on('hover:long',function(){if(featured)cardMenu(featured);});
+                row.append(b);
+            }
+            button('rus-primary',ICONS.film,'Подробнее',function(){if(featured)openCard(featured);else openFilters();});
+            button('rus-trailer',ICONS.play,'Трейлер',function(){if(featured)openTrailer(featured,inPage);else openRandom();});
+            button('rus-fav',ICONS.heart,'В избранное',function(){if(featured){toggleBook(featured);if(isTvCard(featured)&&sectionOn('episodes'))reloadCalendar();hero.find('.rus-fav span').text(isBook(featured)?'В избранном':'В избранное');}else showLibrary();});
+            button('rus-round',svg('<path d="M15 5l-7 7 7 7"/>'),'Предыдущий',function(){moveSlide(-1);});
+            button('rus-round',svg('<path d="M9 5l7 7-7 7"/>'),'Следующий',function(){moveSlide(1);});
+            button('rus-round rus-settings',ICONS.list,'Мой экран',customize);
+            hero.append(row);body.append(hero);updateHero();
+            if(window.addEventListener)window.addEventListener('resize',fitHero);
         }
 
-        function buildHero() {
-            if (!opt('rus_menu_hero',true)) return;
-            var group = $('<div class="rus-menu__section"></div>');
-            var row = $('<div class="rus-menu__grid rus-menu__hero-row"></div>');
-            hero = $('<div class="rus-hero selector"><div class="rus-hero__art"></div><div class="rus-hero__shade"></div><div class="rus-hero__content"><div class="rus-hero__eyebrow"></div><div class="rus-hero__title"></div><div class="rus-hero__meta"></div><div class="rus-hero__overview"></div><div class="rus-hero__cta"></div></div></div>');
-            hero.on('hover:focus',function(){ focusTile(hero); });
-            hero.on('hover:enter',function(){ if (featured) openCard(featured); else openFilters(); });
-            row.append(hero);
-            group.append(row);
-            body.append(group);
+        function refreshPersonal(){
+            if(destroyed)return;
+            indexLibrary();
+            personal.history=sectionOn('continue')?favoriteCards(['history']).slice(0,20):[];
             updateHero();
+            if(object.rus_service){refreshShop();return;}
+            if(!object.rus_kids)refreshSections(order().filter(function(k){
+                return FEED_KEYS.indexOf(k)>=0||['topfilm','toptv','topmonth','soviet','recommend','because','episodes','continue','soon'].indexOf(k)>=0;
+            }));
         }
+        function cardMenu(c){
+            var items=[
+                {title:'Подробнее',a:'open'},{title:'Трейлер',a:'trailer'},
+                {title:isBook(c)?'Убрать из избранного':'В избранное',a:'book'},
+                {title:isSeen(c)?'Снять отметку о просмотре':'Уже смотрел',a:'seen'},
+                {title:'Не интересно',a:'skip'},{title:'Мой экран',a:'custom'}];
+            menu(titleOf(c),items,function(x){
+                if(x.a==='open')return openCard(c);
+                if(x.a==='trailer')return openTrailer(c,inPage);
+                if(x.a==='custom')return customize();
+                if(x.a==='book'){toggleBook(c);if(isTvCard(c)&&!object.rus_service&&sectionOn('episodes'))reloadCalendar();if(featured&&hero)hero.find('.rus-fav span').text(isBook(featured)?'В избранном':'В избранное');return;}
+                setFlag(c,x.a==='skip'?'skip':isSeen(c)?'again':'seen');
+                refreshPersonal();
+                notify(x.a==='skip'?'Скрыто. Вернуть можно в «Мой экран»':'Отметка обновлена');
+            });
+        }
+        function showLibrary(){
+            var list=cleanCards(favoriteCards(['book']).concat(Object.keys(localBooks).map(function(k){return localBooks[k];})));
+            if(!list.length)return notify('В избранном пока пусто');
+            menu('Избранное',list.map(function(c){return {title:escapeText(titleOf(c)),subtitle:cardMeta(c).year,item:c};}),function(x){cardMenu(x.item);});
+        }
+        function arrange(){
+            var keys=order();
+            menu('Переместить раздел',keys.map(function(k){return {title:caption(k),k:k};}),function(src){
+                menu('Новое место для «'+caption(src.k)+'»',keys.map(function(k,i){return {title:(i+1)+' · '+caption(k),i:i};}),function(to){
+                    keys.splice(keys.indexOf(src.k),1);keys.splice(to.i,0,src.k);
+                    if(!save(ORDER_KEY,keys))return notify('Не удалось сохранить порядок');
+                    var node=body[0];
+                    keys.forEach(function(k){var g=body.find('[data-rus-section="'+k+'"]');if(g.length)node.appendChild(g[0]);});
+                    Lampa.Controller.collectionSet(scroll.render());
+                    if(last&&body[0].contains(last))focusElement(last);
+                    notify('Порядок разделов сохранён');
+                },arrange);
+            });
+        }
+        function customize(){
+            var main=!object.rus_kids&&!object.rus_service;
+            var options=[{title:'Избранное',a:'books'}];
+            if(main)options.push({title:'Порядок разделов',a:'order'});
+            options.push({title:opt('rus_menu_hide_seen',true)?'Показывать просмотренное':'Скрывать просмотренное',a:'hide'},
+                {title:'Вернуть скрытые по «Не интересно»',a:'restore'},
+                {title:'Очистить мои отметки о просмотре',a:'clear'},
+                {title:pinRecord().digest?'Изменить или отключить PIN':'Задать родительский PIN',a:'pin'},
+                {title:'Управление с пульта',a:'help'});
+            menu('Мой экран',options,function(x){
+                if(x.a==='books')return showLibrary();
+                if(x.a==='order')return arrange();
+                if(x.a==='pin')return configurePin(function(){});
+                if(x.a==='help')return menu('Управление',[{title:'ОК на постере',subtitle:'Открыть карточку'},{title:'Удерживать ОК',subtitle:'Избранное, трейлер и отметки'},{title:'Влево и вправо',subtitle:'Перемещение по ленте'},{title:'Источник данных',subtitle:'TMDB · сведения о сервисах от JustWatch'}],function(){});
+                if(x.a==='hide'){save('rus_menu_hide_seen',!opt('rus_menu_hide_seen',true));return refreshPersonal();}
+                menu(x.title+'?',[{title:'Отмена'},{title:'Подтвердить',yes:true}],function(y){
+                    if(!y.yes)return;
+                    Object.keys(flags).forEach(function(k){if((flags[k]==='skip')===(x.a==='restore'))delete flags[k];});
+                    save(FLAGS_KEY,flags);refreshPersonal();
+                });
+            });
+        }
+        function changeCalendar(){
+            var modes=[['all','Все даты'],['today','Сегодня'],['tomorrow','Завтра'],['week','Ближайшие 7 дней'],['season','Премьеры сезонов'],['past','Недавно вышли']];
+            menu('Мои сериалы',modes.map(function(m){return {title:m[1],subtitle:String(program(personal.episodes,m[0]).length)+' в расписании',mode:m[0]};}),function(x){
+                personal.calendarMode=x.mode;personal.calendarLabel=x.title;refreshSections(['episodes']);
+            });
+        }
+        var shopModel=[], shopKey='', shopStarted=false;
+        function refreshShop(changedKey){
+            if(destroyed)return;
+            var seen={};
+            var list=shopModel.map(function(s){
+                var cards=cleanCards(s.cards).filter(function(c){return allowed(c,false)&&!isAnimatedCard(c);}).slice(0,12);
+                var tiles=cards.map(function(c){return cardTile(c);});
+                tiles.push({title:'Весь каталог',sub:s.label,icon:'list',noSort:true,noCover:true,more:!!cards.length,url:s.url,c1:s.c1,c2:s.c2});
+                seen[s.key]=true;
+                return {key:s.key,title:s.title,tiles:tiles};
+            });
+            patchRows(list,changedKey?[changedKey]:Object.keys(seen));
+        }
+        function initShop(c){
+            if(shopStarted||destroyed)return;
+            shopStarted=true;
+            var holder=$('<div class="rus-shop"><div class="rus-shop-name"></div></div>');
+            holder.css('background','linear-gradient(115deg,'+c.c1+','+c.c2+')');
+            holder.find('.rus-shop-name').text(c.name);if(c.light)holder.addClass('rus-tile--light');
+            body.append(holder);if(opt('rus_menu_posters',true))brandLogo(c,holder,alive);
+            var model=cinemaSections(c)[0].tiles;
+            if(!model.length){body.append($('<div class="rus-menu__title"></div>').text('Данные сервиса временно недоступны'));showTrouble();return;}
+            shopModel=model.map(function(tile,i){return {key:'shop'+i,title:tile.title+' · '+tile.sub,label:tile.title,url:tile.url,c1:c.c1,c2:c.c2,cards:[]};});
+            build(shopModel.map(function(row){return {key:row.key,title:row.title,tiles:[{title:'Весь каталог',sub:row.label,icon:'list',url:row.url,noCover:true,c1:c.c1,c2:c.c2}]};}));
+            shopModel.forEach(function(row){
+                listOf(row,function(json){
+                    if(destroyed)return;
+                    row.cards=(json&&json.results)||[];
+                    refreshShop(row.key);
+                },function(){});
+            });
+        }
+
 
         function build(list, target) {
             target = target || body;
@@ -1260,6 +2016,7 @@
                         '<div class="rus-tile__bar"></div></div>');
 
                     var gradient = 'linear-gradient(135deg,' + tile.c1 + ',' + tile.c2 + ')';
+                    el[0].rusTile=tile;
                     el.attr('data-rus-key', tile.card ? cardKey(tile.card)+'|'+(tile.sub || '') : (tile.service ? 'service:'+tile.service : tile.url || tile.title));
                     el.attr('title', tile.title + (tile.sub ? ' — '+tile.sub : ''));
 
@@ -1271,18 +2028,40 @@
                     el.find('.rus-tile__sub').text(tileSub(tile));
                     el.find('.rus-tile__bar').css('background', gradient);
                     el.css('background', gradient);
+                    if(tile.locked)el.addClass('rus-locked');
+                    if(tile.mood)el.addClass('rus-mood');
+                    if(tile.calendarAction)el.addClass('rus-schedule').attr('data-rus-key','calendar');
+                    if(tile.service){
+                        el.addClass('rus-brand');
+                        if(withPosters)whenVisible(el,function(){
+                            CINEMAS.forEach(function(c){if(c.id===tile.service)brandLogo(c,el,alive);});
+                        });
+                    }
+                    if(tile.rank){
+                        el.addClass('rus-ranked');if(tile.rank===10)el.addClass('rus-double');
+                        el.prepend($('<div class="rus-rank"></div>').text(String(tile.rank)));
+                    }
 
                     if (tile.card) {
                         var meta = cardMeta(tile.card);
                         var calendar = section.key === 'episodes' || section.key === 'soon' || section.key === 'soontv';
                         el.addClass('rus-tile--content').css('background','#171e28');
-                        el.find('.rus-tile__rating').text(meta.rating);
+                        el.find('.rus-tile__rating').attr('data-tone',scoreClass(meta.rating)).text(meta.rating);
                         if (!calendar) el.find('.rus-tile__sub').text([meta.year,meta.type].filter(function(x){return x;}).join(' · '));
                         attachCardImage(el,tile.card,calendar,withPosters);
+                        var pct=tile.ep?tile.ep.progress:progress[cardKey(tile.card)]||0;
+                        if(pct>0){
+                            var bar=$('<div class="rus-tile__progress"><i></i></div>');
+                            bar.find('i').css('width',pct+'%');
+                            el.find('.rus-tile__art').append(bar);
+                        }
+                        if(!tile.ep&&isSeen(tile.card))el.find('.rus-tile__art').append($('<div class="rus-seen">✓</div>'));
+                        el.on('hover:long',function(){cardMenu(tile.card);});
+                        el.on('contextmenu',function(e){e.preventDefault();cardMenu(tile.card);});
                     }
 
                     // Запрос обложки только в зоне видимости; при отключении обложек запросов нет.
-                    if (tile.url && withPosters && !tile.adult && !tile.noCover) {
+                    if (tile.url && withPosters && !tile.adult && !tile.noCover && !lightMode()) {
                         whenVisible(el, function () {
                             posters.add(tile, function (src) {
                                 if (destroyed || !el[0].parentNode) return;
@@ -1298,6 +2077,12 @@
                     });
 
                     el.on('hover:enter', function () {
+                        if(tile.calendarAction)return changeCalendar();
+                        if(tile.customizeAction)return customize();
+                        if(tile.adult)return challenge(function(){
+                            if(!inPage())return;
+                            Lampa.Activity.push({url:tile.url,title:tileTitle(tile),component:'category_full',source:'tmdb',card_type:true,rus_origin:true,page:1});
+                        },true);
                         if (tile.action) return tile.action();
                         if (tile.random) return openRandom();
 
@@ -1306,6 +2091,7 @@
                         }
 
                         if (tile.service) {
+                            grantedShop={id:tile.service,until:Date.now()+5000};
                             Lampa.Activity.push({
                                 url: '',
                                 title: tile.title,
@@ -1335,14 +2121,18 @@
         }
 
         function refreshSections(keys) {
+            if(!destroyed)patchRows(sections(personal),keys);
+        }
+        function patchRows(list,keys){
             if (destroyed) return;
             var restore = null;
-            sections(personal).forEach(function (section) {
+            list.forEach(function (section) {
                 if (keys.indexOf(section.key) < 0) return;
                 var old = body.find('[data-rus-section="' + section.key + '"]');
                 if (!old.length) return;
                 var wasFocused = last && old[0].contains(last);
                 var oldKey = wasFocused ? last.getAttribute('data-rus-key') : '';
+                var oldIndex=wasFocused?Array.prototype.indexOf.call(last.parentNode.children,last):0;
                 var oldRow = old.find('.rus-menu__grid')[0];
                 var rowScroll = oldRow ? oldRow.scrollLeft : 0;
                 var oldRowKey = oldRow && oldRow.rusLast && oldRow.contains(oldRow.rusLast) ? oldRow.rusLast.getAttribute('data-rus-key') : '';
@@ -1352,13 +2142,16 @@
                 var replacement = temp.children();
                 var elements = replacement.find('.rus-tile');
                 var newRow = replacement.find('.rus-menu__grid')[0];
+                if (oldRow && oldRow.children.length===1 && oldRowKey && oldRow.firstElementChild.rusTile.url && elements.length>1) {
+                    oldRowKey='';oldKey='';
+                }
                 if (newRow && oldRowKey) {
                     for (var j = 0; j < elements.length; j++) {
                         if (elements[j].getAttribute('data-rus-key') === oldRowKey) { newRow.rusLast = elements[j]; break; }
                     }
                 }
                 if (wasFocused) {
-                    restore = elements[0] || null;
+                    restore = elements[Math.min(oldIndex,elements.length-1)] || elements[0] || null;
                     for (var i = 0; i < elements.length; i++) {
                         if (elements[i].getAttribute('data-rus-key') === oldKey) { restore = elements[i]; break; }
                     }
@@ -1371,38 +2164,48 @@
                 }
             });
             try {
-                if (Lampa.Activity.active() === object && Lampa.Controller.enabled().name === 'content') {
+                if (inPage() && Lampa.Controller.enabled().name === 'content') {
                     Lampa.Controller.collectionSet(scroll.render());
                     if (restore) focusElement(restore);
+                    else if (!last && runningPage) Lampa.Controller.collectionFocus(false,scroll.render());
                 }
             } catch (e) {}
         }
 
         this.create = function () {
             addStyle();
+            var trusted=grantedShop&&object.rus_service===grantedShop.id&&Date.now()<grantedShop.until;
+            grantedShop=null;
+            locked=!!(pinRecord().digest&&!object.rus_kids&&!trusted);
+            if(!locked)return mountContent();
+            build([{title:'Русское',tiles:[{title:'Открыть по PIN',sub:'Нажмите ОК',icon:'lock',locked:true,c1:'#243345',c2:'#355871',action:function(){
+                challenge(function(){
+                    if(destroyed||!locked||!inPage())return;
+                    locked=false;body.empty();last=null;mountContent();
+                });
+            }}]}]);
+            finishCreate();
+        };
+        function mountContent(){
+            indexLibrary();
+
             var service = object && object.rus_service;
             var cinema = null;
             CINEMAS.forEach(function (c) { if (c.id === service) cinema = c; });
-            this.activity.loader(true);
+            self.activity.loader(true);
 
             if (object && object.rus_kids) {
                 build(kidsSections());
                 return finishCreate();
             }
             if (cinema) {
-                build(cinemaSections(cinema));
-                finishCreate();
-                if (!providers) loadProviders(function () {
-                    if (destroyed || !providers || last) return;
-                    if (observer) body.find('.rus-tile').each(function () { observer.unobserve(this); });
-                    body.empty();
-                    build(cinemaSections(cinema));
-                    try { if (Lampa.Activity.active() === object) Lampa.Controller.collectionSet(scroll.render()); } catch (e) {}
-                });
+                var createShop=function(){if(!destroyed){initShop(cinema);finishCreate();}};
+                if(providers)createShop();else loadProviders(createShop);
                 return;
             }
 
-            personal.history = sectionOn('continue') ? favoriteCards(['history']).slice(0,10) : [];
+            personal.history = sectionOn('continue') ? favoriteCards(['history']).slice(0,20) : [];
+            personal.calendarLoading=sectionOn('episodes');
             FEED_KEYS.forEach(function (key) {
                 if (sectionOn(key)) personal[key] = cachedFeed(key);
             });
@@ -1413,10 +2216,18 @@
             // Кадры и сеть не блокируют открытие. Каждый блок приходит независимо.
             FEED_KEYS.forEach(function (key) {
                 if (sectionOn(key) || (key === 'popularmovies' && opt('rus_menu_hero',true))) loadFeed(key,function (cards) {
-                    if (destroyed) return;
+                    if(destroyed)return;
+                    if(cards.length)feedSuccess++;else feedFailures++;
+                    if(!feedSuccess&&feedFailures>=4&&tmdbErrors>=2)showTrouble();
+                    if(personal[key]===cards)return;
                     personal[key] = cards;
                     updateHero();
                     refreshSections([key]);
+                });
+            });
+            ['topfilm','toptv','topmonth','soviet'].forEach(function(k){
+                if(sectionOn(k))loadRank(k,function(rows){
+                    if(destroyed)return;personal[k]=rows;refreshSections([k]);
                 });
             });
             if (!providers) loadProviders(function () { refreshSections(['now','mycinemas','cinemas']); });
@@ -1424,15 +2235,27 @@
             if (sectionOn('soon')) loadSoon(function (list) {
                 personal.soon = list; refreshSections(['soon']);
             });
-            if (sectionOn('recommend')) loadRecommendations(function (list) {
-                personal.recommend = list; updateHero(); refreshSections(['recommend']);
+            if (sectionOn('recommend')||sectionOn('because')) loadRecommendations(function (list,reason,related) {
+                if(destroyed)return;
+                personal.recommend=sectionOn('recommend')?list:[];
+                personal.reason=reason;personal.related=related||[];
+                updateHero();refreshSections(['recommend','because']);
             });
-            if (sectionOn('episodes')) loadEpisodes(function (list) {
-                personal.episodes = list; refreshSections(['episodes']);
+            if (sectionOn('episodes')) reloadCalendar();
+        }
+        var calendarSerial=0;
+        function reloadCalendar(){
+            var revision=++calendarSerial;
+            loadEpisodes(function(list,errors){
+                if(destroyed||revision!==calendarSerial)return;
+                personal.calendarErrors=errors;personal.calendarLoading=false;
+                personal.episodes=list;refreshSections(['episodes']);
             });
-        };
+        }
 
         function finishCreate() {
+            if(runningPage){self.activity.loader(false);self.activity.toggle();return;}
+            runningPage=true;
             // minus() ограничивает высоту области под шапкой — без этого Lampa не прокручивает страницу.
             if (scroll.minus) scroll.minus();
 
@@ -1447,10 +2270,17 @@
             posters.start();
 
             // если TMDB не ответил ни на один служебный запрос и кэша нет — сразу говорим об этом
-            if (tmdbErrors >= 2 && !providers) showTrouble();
+            if (!locked && tmdbErrors >= 2 && !providers) showTrouble();
         }
 
         this.start = function () {
+            var resumed=paused;paused=false;
+            fitHero();setTimeout(fitHero,100);
+            if(resumed&&!locked&&!object.rus_kids){
+                refreshPersonal();
+                if(!object.rus_service&&sectionOn('episodes'))reloadCalendar();
+            }
+            armSlides();
             Lampa.Controller.add('content', {
                 toggle: function () {
                     Lampa.Controller.collectionSet(scroll.render());
@@ -1483,8 +2313,7 @@
             Lampa.Controller.toggle('content');
         };
 
-        this.pause = function () {};
-        this.stop = function () {};
+        this.pause=this.stop=function(){paused=true;stopSlides();clearTimeout(previewTimer);};
 
         this.render = function () {
             return html;
@@ -1492,6 +2321,8 @@
 
         this.destroy = function () {
             destroyed = true;
+            if(window.removeEventListener)window.removeEventListener('resize',fitHero);
+            stopSlides();clearTimeout(previewTimer);
             clearFocusTimers();
             posters.stop();
             try { if (observer) observer.disconnect(); } catch (e) {}
@@ -1504,6 +2335,7 @@
 
     function settingKeys() {
         var keys = ['rus_menu_size', 'rus_menu_posters', 'rus_menu_hero', 'rus_menu_kids', 'rus_menu_adult', 'rus_menu_nonav', CACHE_KEY, POSTER_KEY, FEED_CACHE_KEY, HERO_CACHE_KEY];
+        keys=keys.concat([ORDER_KEY,LOGO_KEY,ALERT_KEY,'rus_menu_alerts','rus_menu_lite','rus_menu_preview','rus_menu_rotate','rus_menu_hide_seen']);
         SECTIONS.forEach(function (s) { keys.push('rus_menu_sec_' + s[0]); });
         CINEMAS.forEach(function (c) { keys.push('rus_menu_cin_' + c.id); });
         return keys;
@@ -1521,6 +2353,7 @@
             posterCache = {};
             episodeCache = {};
             feedCache = {};
+            logos={};rankCache={};detailsCache={};
 
             Lampa.Noty.show('Настройки «Русского» сброшены. Перезапустите Lampa');
         } catch (e) {
@@ -1555,9 +2388,14 @@
             });
 
             trigger('rus_menu_posters', 'Обложки на плитках', 'Постеры фильмов, кадры подборок и фон рекомендации');
-            trigger('rus_menu_hero', 'Главная рекомендация', 'Большая карточка фильма в верхней части экрана');
-            trigger('rus_menu_kids', 'Пункт «Детское» в меню', 'Каталог мультфильмов и семейного кино; не заменяет родительский контроль. Нужен перезапуск');
-            trigger('rus_menu_adult', 'Показывать 18+', 'Плитки «Эротика» и «18+» в жанрах. По умолчанию скрыты', false);
+            trigger('rus_menu_hero', 'Главная рекомендация', 'Фильмы и сериалы на главном баннере');
+            trigger('rus_menu_rotate','Смена баннера','До пяти рекомендаций, смена каждые 12 секунд');
+            trigger('rus_menu_preview','Фон по выбранному постеру','Менять фон при остановке на карточке');
+            trigger('rus_menu_lite','Облегчённый режим ТВ','Без автосмены и фоновых эффектов, меньше запросов',false);
+            trigger('rus_menu_hide_seen','Скрывать просмотренное','В лентах раздела. История остаётся доступной');
+            trigger('rus_menu_alerts','Уведомления о сериях','При запуске Lampa, если у раздела нет PIN',false);
+            trigger('rus_menu_kids', 'Пункт «Детское» в меню', 'Каталог мультфильмов и семейного кино. Не заменяет родительский контроль. Нужен перезапуск');
+            trigger('rus_menu_adult', 'Показывать 18+', 'Плитки «Эротика» и «18+» в жанрах. Требуется PIN в «Мой экран»', false);
             trigger('rus_menu_nonav', '«Назад» без окна страниц', 'Только в подборках «Русского»; не меняет навигацию других плагинов', false);
 
             SECTIONS.forEach(function (s) {
@@ -1649,6 +2487,9 @@
         skipNavigation();
         addSettings();
         versionNotice();
+        if(opt('rus_menu_alerts',false)&&!pinRecord().digest&&sectionOn('episodes'))setTimeout(function(){
+            if(!pinRecord().digest&&opt('rus_menu_alerts',false))loadEpisodes(alertEpisodes);
+        },7000);
 
         var icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="currentColor">' +
             '<path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V4h-4z"/></svg>';
